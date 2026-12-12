@@ -488,7 +488,7 @@ static void antenna_init(lv_obj_t *parent)
     lv_obj_set_style_text_color(blue, lv_color_hex(0x00d9ff), 0);
     lv_obj_center(blue);
 
-    static lv_point_precise_t slash_pts[2] = {{21, 25}, {49, 47}};
+    static lv_point_precise_t slash_pts[2] = {{20, 22}, {48, 44}};
     s_ant_slash = lv_line_create(root);
     lv_line_set_points(s_ant_slash, slash_pts, 2);
     lv_obj_set_style_line_width(s_ant_slash, 5, 0);
