@@ -22,6 +22,7 @@
 #include "lwip/lwip_napt.h"
 #include "lvgl.h"
 #include "router_globals.h"
+#include "tab5_qr.h"
 
 static const char *TAG = "tab5_ui";
 static lv_display_t *s_disp;
@@ -35,6 +36,7 @@ typedef enum {
     PAGE_FIREWALL,
     PAGE_VPN,
     PAGE_VPN_MANUAL,
+    PAGE_VPN_QR,
 } ui_page_t;
 
 static ui_page_t s_page = PAGE_INDEX;
@@ -58,6 +60,7 @@ static const char *page_title(ui_page_t p)
     case PAGE_FIREWALL: return "Firewall";
     case PAGE_VPN: return "VPN";
     case PAGE_VPN_MANUAL: return "VPN setup";
+    case PAGE_VPN_QR: return "Scan QR";
     default: return "ESP32 NAT Router";
     }
 }
@@ -1457,6 +1460,12 @@ static void vpn_manual_open_cb(lv_event_t *e)
     page_refresh(PAGE_VPN_MANUAL);
 }
 
+static void vpn_scan_qr_cb(lv_event_t *e)
+{
+    (void)e;
+    page_refresh(PAGE_VPN_QR);
+}
+
 static void build_vpn(void)
 {
     s_vpn_err = NULL;
@@ -1505,7 +1514,7 @@ static void build_vpn(void)
     lv_obj_center(il);
 
     lv_obj_t *manual = lv_button_create(s_content);
-    lv_obj_set_size(manual, 680, 80);
+    lv_obj_set_size(manual, 330, 80);
     lv_obj_set_pos(manual, 0, 540);
     lv_obj_set_style_bg_color(manual, lv_color_hex(0x3a2a5e), 0);
     lv_obj_set_style_radius(manual, 16, 0);
@@ -1515,6 +1524,18 @@ static void build_vpn(void)
     lv_obj_set_style_text_font(ml, &lv_font_montserrat_24, 0);
     lv_obj_set_style_text_color(ml, lv_color_white(), 0);
     lv_obj_center(ml);
+
+    lv_obj_t *scan = lv_button_create(s_content);
+    lv_obj_set_size(scan, 330, 80);
+    lv_obj_set_pos(scan, 350, 540);
+    lv_obj_set_style_bg_color(scan, lv_color_hex(0x1f5f4a), 0);
+    lv_obj_set_style_radius(scan, 16, 0);
+    lv_obj_add_event_cb(scan, vpn_scan_qr_cb, LV_EVENT_CLICKED, NULL);
+    lv_obj_t *scl = lv_label_create(scan);
+    lv_label_set_text(scl, "Scan QR");
+    lv_obj_set_style_text_font(scl, &lv_font_montserrat_24, 0);
+    lv_obj_set_style_text_color(scl, lv_color_white(), 0);
+    lv_obj_center(scl);
 
     s_vpn_err = mk_label(s_content, "", &lv_font_montserrat_20, lv_color_hex(0xff5252), 0, 640);
     lv_obj_set_width(s_vpn_err, 680);
@@ -1647,8 +1668,50 @@ static void build_vpn_manual(void)
     lv_obj_set_style_text_align(s_vm_err, LV_TEXT_ALIGN_CENTER, 0);
 }
 
+
+/* ---------- VPN QR scan ---------- */
+static lv_obj_t *s_qr_canvas;
+static lv_obj_t *s_qr_status;
+
+static void build_vpn_qr(void)
+{
+    s_qr_canvas = NULL;
+    s_qr_status = NULL;
+
+    uint16_t *buf = tab5_qr_preview_buffer();
+    if (buf == NULL) {
+        mk_label(s_content, "Out of memory for camera preview", &lv_font_montserrat_24,
+                 lv_color_hex(0xff5252), 0, 20);
+        return;
+    }
+
+    s_qr_canvas = lv_canvas_create(s_content);
+    lv_canvas_set_buffer(s_qr_canvas, buf, TAB5_QR_PREVIEW_W, TAB5_QR_PREVIEW_H,
+                         LV_COLOR_FORMAT_RGB565);
+    lv_obj_set_pos(s_qr_canvas, 40, 20);
+    lv_obj_set_style_border_width(s_qr_canvas, 2, 0);
+    lv_obj_set_style_border_color(s_qr_canvas, lv_color_hex(0x00d9ff), 0);
+
+    s_qr_status = mk_label(s_content, "Starting camera...", &lv_font_montserrat_24,
+                           lv_color_white(), 40, 400);
+    lv_obj_set_width(s_qr_status, 640);
+    lv_obj_set_style_text_align(s_qr_status, LV_TEXT_ALIGN_CENTER, 0);
+
+    lv_obj_t *hint = mk_label(s_content,
+        "Hold the QR code from wg.conf in front of the back camera.\n"
+        "When it is decoded, the VPN config is imported and the device restarts.",
+        &lv_font_montserrat_20, lv_color_hex(0x8a93a6), 40, 470);
+    lv_obj_set_width(hint, 640);
+    lv_obj_set_style_text_align(hint, LV_TEXT_ALIGN_CENTER, 0);
+
+    tab5_qr_start(s_qr_canvas, s_qr_status);
+}
+
 static void page_refresh(ui_page_t page)
 {
+    if (s_page == PAGE_VPN_QR && page != PAGE_VPN_QR) {
+        tab5_qr_stop();
+    }
     lv_obj_clean(s_content);
     clear_index_ptrs();
     s_setup_err = NULL;
@@ -1680,6 +1743,8 @@ static void page_refresh(ui_page_t page)
             build_vpn();
         } else if (page == PAGE_VPN_MANUAL) {
             build_vpn_manual();
+        } else if (page == PAGE_VPN_QR) {
+            build_vpn_qr();
         } else {
             build_placeholder(page);
         }
@@ -1691,7 +1756,10 @@ static void page_refresh(ui_page_t page)
 static void back_cb(lv_event_t *e)
 {
     (void)e;
-    page_refresh(s_page == PAGE_VPN_MANUAL ? PAGE_VPN : PAGE_INDEX);
+    if (s_page == PAGE_VPN_QR) {
+        tab5_qr_stop();
+    }
+    page_refresh((s_page == PAGE_VPN_MANUAL || s_page == PAGE_VPN_QR) ? PAGE_VPN : PAGE_INDEX);
 }
 
 void tab5_ui_init(void)
