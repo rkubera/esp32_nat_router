@@ -24,6 +24,7 @@
 #include "lvgl.h"
 #include "router_globals.h"
 #include "tab5_qr.h"
+#include "tab5_power.h"
 
 static const char *TAG = "tab5_ui";
 static lv_display_t *s_disp;
@@ -51,6 +52,7 @@ static lv_obj_t *v_vpn_nav;
 static lv_obj_t *s_ant_clip, *s_ant_layer, *s_ant_slash;
 static int s_ant_h[4];
 static lv_obj_t *v_vpn_nav_btn;
+static lv_obj_t *s_bat_fill, *s_bat_bolt, *s_bat_pct, *s_bat_body;
 
 static void config_reboot_cb(lv_event_t *e);
 static void config_factory_cb(lv_event_t *e);
@@ -520,6 +522,87 @@ static void antenna_update(int level)
     } else {
         lv_obj_add_flag(s_ant_slash, LV_OBJ_FLAG_HIDDEN);
     }
+}
+
+static void battery_refresh_cb(lv_timer_t *t)
+{
+    (void)t;
+    tab5_power_state_t st;
+    tab5_power_read(&st);
+    if (!st.valid || s_bat_fill == NULL) {
+        return;
+    }
+
+    if (st.usb) {
+        lv_obj_clear_flag(s_bat_bolt, LV_OBJ_FLAG_HIDDEN);
+    } else {
+        lv_obj_add_flag(s_bat_bolt, LV_OBJ_FLAG_HIDDEN);
+    }
+
+    int w = (42 * st.percent) / 100;
+    if (w < 3 && st.percent > 0) {
+        w = 3;
+    }
+    lv_obj_set_width(s_bat_fill, w);
+    lv_color_t c = st.percent > 30 ? lv_color_hex(0x00d9ff)
+                 : st.percent > 10 ? lv_color_hex(0xffb300)
+                                   : lv_color_hex(0xff5252);
+    lv_obj_set_style_bg_color(s_bat_fill, c, 0);
+
+    char buf[8];
+    snprintf(buf, sizeof(buf), "%d%%", st.percent);
+    lv_label_set_text(s_bat_pct, buf);
+
+    static bool logged = false;
+    if (!logged) {
+        logged = true;
+        ESP_LOGI(TAG, "battery %.2f V %.2f A usb=%d %d%%",
+                 st.voltage, st.current, (int)st.usb, st.percent);
+    }
+}
+
+static void battery_init(lv_obj_t *bar)
+{
+    s_bat_body = lv_obj_create(bar);
+    lv_obj_set_size(s_bat_body, 46, 24);
+    lv_obj_set_pos(s_bat_body, 634, 43);
+    lv_obj_set_style_bg_color(s_bat_body, lv_color_hex(0x111827), 0);
+    lv_obj_set_style_bg_opa(s_bat_body, LV_OPA_COVER, 0);
+    lv_obj_set_style_border_width(s_bat_body, 2, 0);
+    lv_obj_set_style_border_color(s_bat_body, lv_color_white(), 0);
+    lv_obj_set_style_radius(s_bat_body, 5, 0);
+    lv_obj_set_style_pad_all(s_bat_body, 0, 0);
+    lv_obj_clear_flag(s_bat_body, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_clear_flag(s_bat_body, LV_OBJ_FLAG_CLICKABLE);
+
+    s_bat_fill = lv_obj_create(s_bat_body);
+    lv_obj_set_pos(s_bat_fill, 0, 0);
+    lv_obj_set_size(s_bat_fill, 21, 20);
+    lv_obj_set_style_border_width(s_bat_fill, 0, 0);
+    lv_obj_set_style_radius(s_bat_fill, 2, 0);
+    lv_obj_set_style_bg_color(s_bat_fill, lv_color_hex(0x00d9ff), 0);
+    lv_obj_clear_flag(s_bat_fill, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_clear_flag(s_bat_fill, LV_OBJ_FLAG_CLICKABLE);
+
+    lv_obj_t *nub = lv_obj_create(bar);
+    lv_obj_set_size(nub, 4, 12);
+    lv_obj_set_pos(nub, 680, 49);
+    lv_obj_set_style_bg_color(nub, lv_color_white(), 0);
+    lv_obj_set_style_bg_opa(nub, LV_OPA_COVER, 0);
+    lv_obj_set_style_border_width(nub, 0, 0);
+    lv_obj_set_style_radius(nub, 1, 0);
+    lv_obj_clear_flag(nub, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_clear_flag(nub, LV_OBJ_FLAG_CLICKABLE);
+
+    s_bat_pct = mk_label(bar, "--%", &lv_font_montserrat_20, lv_color_white(), 540, 44);
+    lv_obj_set_width(s_bat_pct, 84);
+    lv_obj_set_style_text_align(s_bat_pct, LV_TEXT_ALIGN_RIGHT, 0);
+
+    /* Lightning overlay while charging / on USB. */
+    s_bat_bolt = mk_label(s_bat_body, LV_SYMBOL_CHARGE, &lv_font_montserrat_20,
+                          lv_color_white(), 0, 0);
+    lv_obj_center(s_bat_bolt);
+    lv_obj_add_flag(s_bat_bolt, LV_OBJ_FLAG_HIDDEN);
 }
 
 static lv_obj_t *mk_card(lv_obj_t *parent, int y, int h)
@@ -1758,6 +1841,7 @@ void tab5_ui_init(void)
     }
 
     bsp_io_expander_pi4ioe_init(bsp_i2c_get_handle());
+    tab5_power_init();
     bsp_set_wifi_power_enable(true);
     bsp_reset_tp();
 
@@ -1829,6 +1913,9 @@ void tab5_ui_start(void)
 
     s_title = mk_label(s_title_row, "ESP32 NAT Router", &lv_font_montserrat_28,
                        lv_color_hex(0x00d9ff), 0, 0);
+
+    battery_init(bar);
+    lv_timer_create(battery_refresh_cb, 2000, NULL);
 
     s_content = lv_obj_create(scr);
     lv_obj_set_size(s_content, 720, 1140);

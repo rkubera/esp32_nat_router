@@ -1,14 +1,24 @@
 #pragma once
 
-#include "esp_err.h"
+#include <stdbool.h>
 
 #ifdef __cplusplus
 extern "C" {
 #endif
 
-/* Power up the ESP32-C6 WiFi co-processor through the Tab5 IO expander.
- * No-op on non-P4 targets. Safe to call more than once. */
-esp_err_t tab5_power_init(void);
+typedef struct {
+    bool valid;
+    float voltage;   /* battery bus voltage in V */
+    float current;   /* A, positive = discharging, negative = charging */
+    bool usb;        /* USB-C present / charging */
+    int percent;     /* 0..100 from the 2S pack voltage */
+} tab5_power_state_t;
+
+/* Set up the INA226 battery monitor (no-op if the bus is unavailable). */
+void tab5_power_init(void);
+
+/* Read voltage, current, USB presence and state of charge. */
+void tab5_power_read(tab5_power_state_t *st);
 
 #ifdef __cplusplus
 }
