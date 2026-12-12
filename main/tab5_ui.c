@@ -223,6 +223,8 @@ static lv_obj_t *mk_card(lv_obj_t *parent, int y, int h)
 
 /* ---------- Setup ---------- */
 static lv_obj_t *s_ap_ssid_ta, *s_ap_pw_ta, *s_sta_ssid_ta, *s_sta_pw_ta, *s_setup_err;
+static char s_scan_ssid[33];
+static bool s_scan_ssid_set;
 
 static void setup_save_cb(lv_event_t *e)
 {
@@ -266,8 +268,9 @@ static void build_setup(void)
 
     lv_obj_t *c2 = mk_card(s_content, 332, 320);
     mk_label(c2, "Uplink (Internet)", &lv_font_montserrat_32, lv_color_hex(0x00d9ff), 10, 8);
-    s_sta_ssid_ta = mk_field(c2, "SSID", ssid, false, 58);
+    s_sta_ssid_ta = mk_field(c2, "SSID", (s_scan_ssid_set && s_scan_ssid[0]) ? s_scan_ssid : ssid, false, 58);
     s_sta_pw_ta = mk_field(c2, "Password", passwd, true, 163);
+    s_scan_ssid_set = false;
 
     lv_obj_t *scan_btn = lv_button_create(s_content);
     lv_obj_set_size(scan_btn, 206, 90);
@@ -460,12 +463,130 @@ static void build_placeholder(ui_page_t page)
     lv_obj_set_style_text_align(s, LV_TEXT_ALIGN_CENTER, 0);
 }
 
+
+/* ---------- WiFi scan ---------- */
+static lv_obj_t *s_scan_list;
+static volatile bool s_scan_running;
+
+static void scan_btn_del_cb(lv_event_t *e)
+{
+    free(lv_obj_get_user_data(lv_event_get_target(e)));
+}
+
+static void scan_ap_cb(lv_event_t *e)
+{
+    const char *ssid_txt = (const char *)lv_obj_get_user_data(lv_event_get_target(e));
+    if (ssid_txt == NULL) {
+        return;
+    }
+    strlcpy(s_scan_ssid, ssid_txt, sizeof(s_scan_ssid));
+    s_scan_ssid_set = true;
+    page_refresh(PAGE_SETUP);
+}
+
+static void scan_task(void *arg)
+{
+    (void)arg;
+    wifi_scan_config_t cfg = { 0 };
+    esp_err_t err = esp_wifi_scan_start(&cfg, true);
+
+    uint16_t n = 0;
+    wifi_ap_record_t *recs = NULL;
+    if (err == ESP_OK) {
+        esp_wifi_scan_get_ap_num(&n);
+        if (n > 0) {
+            recs = calloc(n, sizeof(*recs));
+            if (recs) {
+                esp_wifi_scan_get_ap_records(&n, recs);
+            }
+        }
+    }
+
+    bsp_display_lock(0);
+    if (s_page == PAGE_SCAN && s_scan_list != NULL) {
+        lv_obj_clean(s_scan_list);
+        if (err != ESP_OK) {
+            mk_label(s_scan_list, "Scan failed (WiFi busy?)", &lv_font_montserrat_24,
+                     lv_color_hex(0xff5252), 10, 10);
+        } else if (n == 0) {
+            mk_label(s_scan_list, "No networks found", &lv_font_montserrat_24,
+                     lv_color_hex(0x8a93a6), 10, 10);
+        } else {
+            for (int i = 0; i < n; i++) {
+                char line[96];
+                snprintf(line, sizeof(line), "%s   (%d dBm)", (char *)recs[i].ssid, recs[i].rssi);
+                lv_obj_t *btn = lv_button_create(s_scan_list);
+                lv_obj_set_size(btn, 660, 84);
+                lv_obj_set_pos(btn, 0, i * 94);
+                lv_obj_set_style_bg_color(btn, lv_color_hex(0x0f172a), 0);
+                lv_obj_set_style_radius(btn, 16, 0);
+                lv_obj_set_style_border_width(btn, 1, 0);
+                lv_obj_set_style_border_color(btn, lv_color_hex(0x263859), 0);
+                lv_obj_t *l = lv_label_create(btn);
+                lv_label_set_text(l, line);
+                lv_obj_set_style_text_font(l, &lv_font_montserrat_24, 0);
+                lv_obj_set_style_text_color(l, lv_color_white(), 0);
+                lv_obj_align(l, LV_ALIGN_LEFT_MID, 18, 0);
+                char *copy = strdup((char *)recs[i].ssid);
+                lv_obj_set_user_data(btn, copy);
+                lv_obj_add_event_cb(btn, scan_ap_cb, LV_EVENT_CLICKED, NULL);
+                lv_obj_add_event_cb(btn, scan_btn_del_cb, LV_EVENT_DELETE, NULL);
+            }
+        }
+    }
+    bsp_display_unlock();
+
+    free(recs);
+    s_scan_running = false;
+    vTaskDelete(NULL);
+}
+
+static void scan_start_cb(lv_event_t *e)
+{
+    (void)e;
+    if (s_scan_running || s_scan_list == NULL) {
+        return;
+    }
+    lv_obj_clean(s_scan_list);
+    mk_label(s_scan_list, "Scanning...", &lv_font_montserrat_24, lv_color_hex(0x00d9ff), 10, 10);
+    s_scan_running = true;
+    if (xTaskCreate(scan_task, "ui_scan", 6144, NULL, 5, NULL) != pdPASS) {
+        s_scan_running = false;
+    }
+}
+
+static void build_scan(void)
+{
+    s_scan_list = NULL;
+
+    lv_obj_t *btn = lv_button_create(s_content);
+    lv_obj_set_size(btn, 680, 90);
+    lv_obj_set_pos(btn, 0, 0);
+    lv_obj_set_style_bg_color(btn, lv_color_hex(0x0f3460), 0);
+    lv_obj_set_style_radius(btn, 20, 0);
+    lv_obj_add_event_cb(btn, scan_start_cb, LV_EVENT_CLICKED, NULL);
+    lv_obj_t *l = lv_label_create(btn);
+    lv_label_set_text(l, "Scan now");
+    lv_obj_set_style_text_font(l, &lv_font_montserrat_28, 0);
+    lv_obj_set_style_text_color(l, lv_color_white(), 0);
+    lv_obj_center(l);
+
+    s_scan_list = lv_obj_create(s_content);
+    lv_obj_set_size(s_scan_list, 680, 980);
+    lv_obj_set_pos(s_scan_list, 0, 110);
+    lv_obj_set_style_bg_opa(s_scan_list, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_border_width(s_scan_list, 0, 0);
+    lv_obj_set_style_pad_all(s_scan_list, 0, 0);
+    lv_obj_set_scrollbar_mode(s_scan_list, LV_SCROLLBAR_MODE_AUTO);
+}
+
 static void page_refresh(ui_page_t page)
 {
     lv_obj_clean(s_content);
     clear_index_ptrs();
     s_setup_err = NULL;
     s_ap_ssid_ta = s_ap_pw_ta = s_sta_ssid_ta = s_sta_pw_ta = NULL;
+    s_scan_list = NULL;
     s_page = page;
     lv_label_set_text(s_title, page_title(page));
     if (page == PAGE_INDEX) {
@@ -477,6 +598,8 @@ static void page_refresh(ui_page_t page)
         lv_obj_add_flag(s_icon, LV_OBJ_FLAG_HIDDEN);
         if (page == PAGE_SETUP) {
             build_setup();
+        } else if (page == PAGE_SCAN) {
+            build_scan();
         } else {
             build_placeholder(page);
         }
