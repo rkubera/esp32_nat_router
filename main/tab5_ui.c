@@ -27,6 +27,7 @@
 #include "tab5_qr.h"
 #include "tab5_power.h"
 #include "accel_gyro_bmi270.h"
+#include "tab5_beep.h"
 
 static const char *TAG = "tab5_ui";
 static lv_display_t *s_disp;
@@ -57,6 +58,7 @@ static lv_obj_t *v_vpn_nav_btn;
 static lv_obj_t *s_bat_fill, *s_bat_bolt, *s_bat_pct, *s_bat_body;
 static bool s_bat_fill_anim;
 static int s_idle_battery_s;   /* seconds on battery with no AP client */
+static int s_low_bat_s;       /* seconds with a critical battery */
 static lv_indev_t *s_indev;
 static volatile bool s_screen_off;
 static volatile bool s_screen_dim;
@@ -684,6 +686,17 @@ static void battery_refresh_cb(lv_timer_t *t)
 
     /* On USB the router never sleeps. On battery, power the board off
      * completely after 10 minutes without a single AP client. */
+    /* Critical battery warning: one short beep per minute on battery. */
+    if (!st.usb && st.percent <= 10) {
+        s_low_bat_s += 2;   /* timer period is 2 s */
+        if (s_low_bat_s >= 60) {
+            s_low_bat_s = 0;
+            tab5_beep(150, 1800);
+        }
+    } else {
+        s_low_bat_s = 0;
+    }
+
     if (st.usb) {
         s_idle_battery_s = 0;
     } else {
@@ -2060,6 +2073,7 @@ void tab5_ui_init(void)
 
     bsp_io_expander_pi4ioe_init(bsp_i2c_get_handle());
     tab5_power_init();
+    tab5_beep_init();
     if (accel_gyro_bmi270_init(bsp_i2c_get_handle()) == ESP_OK) {
         accel_gyro_bmi270_clear_irq_int();
         accel_gyro_bmi270_enable_sensor();
