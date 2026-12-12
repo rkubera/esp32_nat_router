@@ -426,30 +426,67 @@ static lv_obj_t *mk_card(lv_obj_t *parent, int y, int h)
 }
 
 /* ---------- Setup ---------- */
-static lv_obj_t *s_ap_ssid_ta, *s_ap_pw_ta, *s_sta_ssid_ta, *s_sta_pw_ta, *s_setup_err;
+static lv_obj_t *s_ap_ssid_ta, *s_ap_pw_ta, *s_setup_err;
+static lv_obj_t *s_ap_open_sw, *s_ap_pw_box, *s_ap_show_cb;
 static char s_scan_ssid[33];
 static bool s_scan_ssid_set;
+
+static void add_switch_row(lv_obj_t *card, const char *text, bool on, lv_obj_t **out, int y)
+{
+    mk_label(card, text, &lv_font_montserrat_24, lv_color_hex(0xffffff), 10, y + 8);
+    lv_obj_t *sw = lv_switch_create(card);
+    lv_obj_set_size(sw, 100, 50);
+    lv_obj_set_pos(sw, 540, y);
+    if (on) {
+        lv_obj_add_state(sw, LV_STATE_CHECKED);
+    }
+    *out = sw;
+}
+
+static void ap_open_changed_cb(lv_event_t *e)
+{
+    (void)e;
+    if (s_ap_open_sw == NULL || s_ap_pw_box == NULL) {
+        return;
+    }
+    if (lv_obj_has_state(s_ap_open_sw, LV_STATE_CHECKED)) {
+        lv_obj_add_flag(s_ap_pw_box, LV_OBJ_FLAG_HIDDEN);
+    } else {
+        lv_obj_clear_flag(s_ap_pw_box, LV_OBJ_FLAG_HIDDEN);
+    }
+}
+
+static void show_pw_cb(lv_event_t *e)
+{
+    bool show = lv_obj_has_state(lv_event_get_target(e), LV_STATE_CHECKED);
+    if (s_ap_pw_ta != NULL) {
+        lv_textarea_set_password_mode(s_ap_pw_ta, !show);
+    }
+}
 
 static void setup_save_cb(lv_event_t *e)
 {
     (void)e;
     const char *ap_ssid_txt = lv_textarea_get_text(s_ap_ssid_ta);
-    const char *ap_pw = lv_textarea_get_text(s_ap_pw_ta);
-    const char *sta_ssid = lv_textarea_get_text(s_sta_ssid_ta);
-    const char *sta_pw = lv_textarea_get_text(s_sta_pw_ta);
+    bool open = lv_obj_has_state(s_ap_open_sw, LV_STATE_CHECKED);
+    const char *ap_pw = open ? "" : lv_textarea_get_text(s_ap_pw_ta);
 
-    size_t plen = strlen(ap_pw);
-    if (plen > 0 && plen < 8) {
+    if (!open && strlen(ap_pw) == 0) {
         if (s_setup_err) {
-            lv_label_set_text(s_setup_err, "AP password must be empty or at least 8 characters");
+            lv_label_set_text(s_setup_err,
+                              "Password is required unless Open network is on");
+        }
+        return;
+    }
+    if (!open && strlen(ap_pw) < 8) {
+        if (s_setup_err) {
+            lv_label_set_text(s_setup_err, "Password must be at least 8 characters");
         }
         return;
     }
 
     set_config_param_str("ap_ssid", ap_ssid_txt);
     set_config_param_str("ap_passwd", ap_pw);
-    set_config_param_str("ssid", sta_ssid);
-    set_config_param_str("passwd", sta_pw);
     esp_restart();
 }
 
@@ -464,33 +501,41 @@ static void goto_scan_cb(lv_event_t *e)
 static void build_setup(void)
 {
     s_setup_err = NULL;
+    s_ap_open_sw = NULL;
+    s_ap_pw_box = NULL;
+    s_ap_show_cb = NULL;
 
-    lv_obj_t *c1 = mk_card(s_content, 0, 320);
+    lv_obj_t *c1 = mk_card(s_content, 0, 480);
     mk_label(c1, "Access Point", &lv_font_montserrat_32, lv_color_hex(0x00d9ff), 10, 8);
     s_ap_ssid_ta = mk_field(c1, "SSID", ap_ssid, false, 58);
-    s_ap_pw_ta = mk_field(c1, "Password", ap_passwd, true, 163);
 
-    lv_obj_t *c2 = mk_card(s_content, 332, 320);
-    mk_label(c2, "Uplink (Internet)", &lv_font_montserrat_32, lv_color_hex(0x00d9ff), 10, 8);
-    s_sta_ssid_ta = mk_field(c2, "SSID", (s_scan_ssid_set && s_scan_ssid[0]) ? s_scan_ssid : ssid, false, 58);
-    s_sta_pw_ta = mk_field(c2, "Password", passwd, true, 163);
-    s_scan_ssid_set = false;
+    add_switch_row(c1, "Open network (no password)",
+                   ap_passwd == NULL || ap_passwd[0] == '\0', &s_ap_open_sw, 160);
+    lv_obj_add_event_cb(s_ap_open_sw, ap_open_changed_cb, LV_EVENT_VALUE_CHANGED, NULL);
 
-    lv_obj_t *scan_btn = lv_button_create(s_content);
-    lv_obj_set_size(scan_btn, 206, 90);
-    lv_obj_set_pos(scan_btn, 0, 676);
-    lv_obj_set_style_bg_color(scan_btn, lv_color_hex(0x0f3460), 0);
-    lv_obj_set_style_radius(scan_btn, 20, 0);
-    lv_obj_add_event_cb(scan_btn, goto_scan_cb, LV_EVENT_CLICKED, NULL);
-    lv_obj_t *sl = lv_label_create(scan_btn);
-    lv_label_set_text(sl, "Scan WiFi");
-    lv_obj_set_style_text_font(sl, &lv_font_montserrat_24, 0);
-    lv_obj_set_style_text_color(sl, lv_color_white(), 0);
-    lv_obj_center(sl);
+    s_ap_pw_box = lv_obj_create(c1);
+    lv_obj_set_pos(s_ap_pw_box, 0, 230);
+    lv_obj_set_size(s_ap_pw_box, 660, 190);
+    lv_obj_set_style_bg_opa(s_ap_pw_box, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_border_width(s_ap_pw_box, 0, 0);
+    lv_obj_set_style_pad_all(s_ap_pw_box, 0, 0);
+    lv_obj_clear_flag(s_ap_pw_box, LV_OBJ_FLAG_SCROLLABLE);
+
+    s_ap_pw_ta = mk_field(s_ap_pw_box, "Password", ap_passwd, true, 0);
+
+    s_ap_show_cb = lv_checkbox_create(s_ap_pw_box);
+    lv_checkbox_set_text(s_ap_show_cb, "Show password");
+    lv_obj_set_style_text_font(s_ap_show_cb, &lv_font_montserrat_20, 0);
+    lv_obj_set_style_text_color(s_ap_show_cb, lv_color_hex(0x8a93a6), 0);
+    lv_obj_set_pos(s_ap_show_cb, 10, 112);
+    lv_obj_add_event_cb(s_ap_show_cb, show_pw_cb, LV_EVENT_VALUE_CHANGED, NULL);
+
+    /* Initial visibility matches the stored password. */
+    ap_open_changed_cb(NULL);
 
     lv_obj_t *save_btn = lv_button_create(s_content);
-    lv_obj_set_size(save_btn, 443, 90);
-    lv_obj_set_pos(save_btn, 237, 676);
+    lv_obj_set_size(save_btn, 680, 90);
+    lv_obj_set_pos(save_btn, 0, 500);
     lv_obj_set_style_bg_color(save_btn, lv_color_hex(0x166534), 0);
     lv_obj_set_style_radius(save_btn, 20, 0);
     lv_obj_add_event_cb(save_btn, setup_save_cb, LV_EVENT_CLICKED, NULL);
@@ -500,11 +545,11 @@ static void build_setup(void)
     lv_obj_set_style_text_color(sv, lv_color_white(), 0);
     lv_obj_center(sv);
 
-    s_setup_err = mk_label(s_content, "", &lv_font_montserrat_20, lv_color_hex(0xff5252), 0, 790);
+    s_setup_err = mk_label(s_content, "", &lv_font_montserrat_20, lv_color_hex(0xff5252), 0, 610);
     lv_obj_set_width(s_setup_err, 680);
     lv_obj_set_style_text_align(s_setup_err, LV_TEXT_ALIGN_CENTER, 0);
 
-    lv_obj_t *cdev = mk_card(s_content, 830, 300);
+    lv_obj_t *cdev = mk_card(s_content, 670, 300);
     mk_label(cdev, "Device", &lv_font_montserrat_32, lv_color_hex(0x00d9ff), 10, 8);
     lv_obj_t *rb = lv_button_create(cdev);
     lv_obj_set_size(rb, 320, 80);
@@ -1453,7 +1498,7 @@ static void page_refresh(ui_page_t page)
     lv_obj_clean(s_content);
     clear_index_ptrs();
     s_setup_err = NULL;
-    s_ap_ssid_ta = s_ap_pw_ta = s_sta_ssid_ta = s_sta_pw_ta = NULL;
+    s_ap_ssid_ta = s_ap_pw_ta = NULL;
     s_scan_list = NULL;
     s_page = page;
     lv_label_set_text(s_title, page_title(page));
