@@ -68,6 +68,7 @@
 #include "syslog_client.h"
 #include "oled_display.h"
 #include "led_strip_status.h"
+#include "tab5_power.h"
 #if !defined(CONFIG_IDF_TARGET_ESP32C5)
 #include "mdns.h"
 #endif
@@ -1620,6 +1621,10 @@ void app_main(void)
 #if CONFIG_ETH_UPLINK
     eth_init(static_ip, subnet_mask, gateway_addr, ap_mac, ap_ssid, ap_passwd, ap_ip);
 #else
+#if CONFIG_IDF_TARGET_ESP32P4
+    /* Tab5: the C6 radio is powered through the IO expander. */
+    tab5_power_init();
+#endif
     router_wifi_init(mac, ssid, ent_username, ent_identity, passwd, static_ip, subnet_mask, gateway_addr, ap_mac, ap_ssid, ap_passwd, ap_ip);
 #endif
 
