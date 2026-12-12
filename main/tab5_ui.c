@@ -54,6 +54,7 @@ static int s_ant_h[4];
 static lv_obj_t *v_vpn_nav_btn;
 static lv_obj_t *s_bat_fill, *s_bat_bolt, *s_bat_pct, *s_bat_body;
 static bool s_bat_fill_anim;
+static int s_idle_battery_s;   /* seconds on battery with no AP client */
 
 static void config_reboot_cb(lv_event_t *e);
 static void config_factory_cb(lv_event_t *e);
@@ -546,6 +547,26 @@ static void battery_refresh_cb(lv_timer_t *t)
     tab5_power_read(&st);
     if (!st.valid || s_bat_fill == NULL) {
         return;
+    }
+
+    /* On USB the router never sleeps. On battery, power the board off
+     * completely after 10 minutes without a single AP client. */
+    if (st.usb) {
+        s_idle_battery_s = 0;
+    } else {
+        resync_connect_count();
+        if (connect_count == 0) {
+            s_idle_battery_s += 2;   /* timer period is 2 s */
+            if (s_idle_battery_s >= 600) {
+                ESP_LOGW(TAG, "no client for 10 min on battery, powering off");
+                bsp_generate_poweroff_signal();
+                while (1) {
+                    vTaskDelay(pdMS_TO_TICKS(1000));
+                }
+            }
+        } else {
+            s_idle_battery_s = 0;
+        }
     }
 
     if (st.charging) {
