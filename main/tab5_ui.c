@@ -778,8 +778,12 @@ static void build_placeholder(ui_page_t page)
 /* ---------- Configuration: AP settings ---------- */
 static lv_obj_t *s_cfg_ap_ssid, *s_cfg_ap_pw, *s_cfg_ap_ip, *s_cfg_hostname, *s_cfg_dns;
 static lv_obj_t *s_cfg_hidden, *s_cfg_nat, *s_cfg_ap_enabled, *s_cfg_err;
-static lv_obj_t *s_cfg_ap_open;
-static lv_obj_t *s_cfg_sta_ssid, *s_cfg_sta_pw, *s_cfg_sta_ip, *s_cfg_sta_mask, *s_cfg_sta_gw;
+static lv_obj_t *s_cfg_ap_open, *s_cfg_sta_open;
+static lv_obj_t *s_cfg_ap_auth, *s_cfg_eap, *s_cfg_phase2;
+static lv_obj_t *s_cfg_cert, *s_cfg_notime;
+static lv_obj_t *s_cfg_ap_mac, *s_cfg_sta_mac;
+static lv_obj_t *s_cfg_sta_ssid, *s_cfg_sta_pw, *s_cfg_ent_user, *s_cfg_ent_ident;
+static lv_obj_t *s_cfg_sta_ip, *s_cfg_sta_mask, *s_cfg_sta_gw;
 
 static void add_switch_row(lv_obj_t *card, const char *text, bool on, lv_obj_t **out, int y)
 {
@@ -793,6 +797,25 @@ static void add_switch_row(lv_obj_t *card, const char *text, bool on, lv_obj_t *
     *out = sw;
 }
 
+static bool parse_mac_str(const char *txt, uint8_t mac[6])
+{
+    unsigned int m[6];
+    if (sscanf(txt, "%02x:%02x:%02x:%02x:%02x:%02x",
+               &m[0], &m[1], &m[2], &m[3], &m[4], &m[5]) != 6) {
+        return false;
+    }
+    for (int i = 0; i < 6; i++) {
+        mac[i] = (uint8_t)m[i];
+    }
+    return true;
+}
+
+static void mac_to_str(const uint8_t mac[6], char *out, size_t len)
+{
+    snprintf(out, len, "%02X:%02X:%02X:%02X:%02X:%02X",
+             mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
+}
+
 static void config_save_cb(lv_event_t *e)
 {
     (void)e;
@@ -801,16 +824,26 @@ static void config_save_cb(lv_event_t *e)
     const char *ap_ip_txt = lv_textarea_get_text(s_cfg_ap_ip);
     const char *host = lv_textarea_get_text(s_cfg_hostname);
     const char *dns = lv_textarea_get_text(s_cfg_dns);
-    bool ap_open = lv_obj_has_state(s_cfg_ap_open, LV_STATE_CHECKED);
+    const char *ap_mac_txt = lv_textarea_get_text(s_cfg_ap_mac);
 
-    const char *sta_ssid = lv_textarea_get_text(s_cfg_sta_ssid);
+    const char *sta_ssid_txt = lv_textarea_get_text(s_cfg_sta_ssid);
     const char *sta_pw = lv_textarea_get_text(s_cfg_sta_pw);
+    const char *ent_user = lv_textarea_get_text(s_cfg_ent_user);
+    const char *ent_ident = lv_textarea_get_text(s_cfg_ent_ident);
+    const char *sta_mac_txt = lv_textarea_get_text(s_cfg_sta_mac);
+
     const char *sta_ip = lv_textarea_get_text(s_cfg_sta_ip);
     const char *sta_mask = lv_textarea_get_text(s_cfg_sta_mask);
     const char *sta_gw = lv_textarea_get_text(s_cfg_sta_gw);
 
+    bool ap_open = lv_obj_has_state(s_cfg_ap_open, LV_STATE_CHECKED);
+    bool sta_open = lv_obj_has_state(s_cfg_sta_open, LV_STATE_CHECKED);
+
     if (ap_open) {
         ap_pw = "";
+    }
+    if (sta_open) {
+        sta_pw = "";
     }
     if (strlen(ap_pw) > 0 && strlen(ap_pw) < 8) {
         lv_label_set_text(s_cfg_err, "AP password must be empty or at least 8 characters");
@@ -828,12 +861,21 @@ static void config_save_cb(lv_event_t *e)
         lv_label_set_text(s_cfg_err, "Uplink password must be empty or at least 8 characters");
         return;
     }
-    if (sta_ip[0] != '\0') {
-        if (esp_ip4addr_aton(sta_ip) == 0 || esp_ip4addr_aton(sta_mask) == 0 ||
-            esp_ip4addr_aton(sta_gw) == 0) {
-            lv_label_set_text(s_cfg_err, "Fill valid static IP, subnet mask and gateway");
-            return;
-        }
+    if (sta_ip[0] != '\0' &&
+        (esp_ip4addr_aton(sta_ip) == 0 || esp_ip4addr_aton(sta_mask) == 0 ||
+         esp_ip4addr_aton(sta_gw) == 0)) {
+        lv_label_set_text(s_cfg_err, "Fill valid static IP, subnet mask and gateway");
+        return;
+    }
+
+    uint8_t ap_mac[6], sta_mac[6];
+    if (!parse_mac_str(ap_mac_txt, ap_mac)) {
+        lv_label_set_text(s_cfg_err, "AP MAC must look like AA:BB:CC:DD:EE:FF");
+        return;
+    }
+    if (!parse_mac_str(sta_mac_txt, sta_mac)) {
+        lv_label_set_text(s_cfg_err, "Uplink MAC must look like AA:BB:CC:DD:EE:FF");
+        return;
     }
 
     set_config_param_str("ap_ssid", ap_ssid_txt);
@@ -841,12 +883,22 @@ static void config_save_cb(lv_event_t *e)
     set_config_param_str("ap_ip", ap_ip_txt);
     set_config_param_str("hostname", host);
     set_config_param_str("ap_dns", dns);
-    set_config_param_int("ap_hidden", lv_obj_has_state(s_cfg_hidden, LV_STATE_CHECKED) ? 1 : 0);
+    set_config_param_blob("ap_mac", ap_mac, sizeof(ap_mac));
+    set_config_param_int("ap_authmode", (int32_t)lv_dropdown_get_selected(s_cfg_ap_auth));
     set_config_param_int("ap_nat", lv_obj_has_state(s_cfg_nat, LV_STATE_CHECKED) ? 1 : 0);
     set_config_param_int("ap_disabled", lv_obj_has_state(s_cfg_ap_enabled, LV_STATE_CHECKED) ? 0 : 1);
+    set_config_param_int("ap_hidden", lv_obj_has_state(s_cfg_hidden, LV_STATE_CHECKED) ? 1 : 0);
 
-    set_config_param_str("ssid", sta_ssid);
+    set_config_param_str("ssid", sta_ssid_txt);
     set_config_param_str("passwd", sta_pw);
+    set_config_param_str("ent_username", ent_user);
+    set_config_param_str("ent_identity", ent_ident);
+    set_config_param_int("eap_method", (int32_t)lv_dropdown_get_selected(s_cfg_eap));
+    set_config_param_int("ttls_phase2", (int32_t)lv_dropdown_get_selected(s_cfg_phase2));
+    set_config_param_int("cert_bundle", lv_obj_has_state(s_cfg_cert, LV_STATE_CHECKED) ? 1 : 0);
+    set_config_param_int("no_time_chk", lv_obj_has_state(s_cfg_notime, LV_STATE_CHECKED) ? 1 : 0);
+    set_config_param_blob("sta_mac", sta_mac, sizeof(sta_mac));
+
     if (sta_ip[0] != '\0') {
         set_config_param_str("static_ip", sta_ip);
         set_config_param_str("subnet_mask", sta_mask);
@@ -886,6 +938,30 @@ static void config_factory_cb(lv_event_t *e)
                   "Erase & reboot", factory_reset_now, NULL);
 }
 
+static lv_obj_t *mk_dropdown(lv_obj_t *card, const char *label, const char *options,
+                             int selected, int y)
+{
+    mk_label(card, label, &lv_font_montserrat_24, lv_color_hex(0x8a93a6), 10, y);
+    lv_obj_t *dd = lv_dropdown_create(card);
+    lv_dropdown_set_options(dd, options);
+    lv_dropdown_set_selected(dd, selected);
+    lv_obj_set_size(dd, 620, 64);
+    lv_obj_set_pos(dd, 10, y + 32);
+    lv_obj_set_style_text_font(dd, &lv_font_montserrat_24, 0);
+    lv_obj_set_style_bg_color(dd, lv_color_hex(0x0f172a), 0);
+    lv_obj_set_style_text_color(dd, lv_color_white(), 0);
+    lv_obj_set_style_border_color(dd, lv_color_hex(0x334155), 0);
+    lv_obj_set_style_border_width(dd, 1, 0);
+    lv_obj_set_style_radius(dd, 12, 0);
+    lv_obj_t *list = lv_dropdown_get_list(dd);
+    if (list != NULL) {
+        lv_obj_set_style_text_font(list, &lv_font_montserrat_24, 0);
+        lv_obj_set_style_bg_color(list, lv_color_hex(0x1f2a44), 0);
+        lv_obj_set_style_text_color(list, lv_color_white(), 0);
+    }
+    return dd;
+}
+
 static void build_config(void)
 {
     s_cfg_err = NULL;
@@ -895,37 +971,65 @@ static void build_config(void)
         a.addr = my_ap_ip;
         snprintf(ap_ip_str, sizeof(ap_ip_str), IPSTR, IP2STR(&a));
     }
+    char ap_mac_str[18] = "", sta_mac_str[18] = "";
+    uint8_t mac[6];
+    if (esp_wifi_get_mac(WIFI_IF_AP, mac) == ESP_OK) {
+        mac_to_str(mac, ap_mac_str, sizeof(ap_mac_str));
+    }
+    if (esp_wifi_get_mac(WIFI_IF_STA, mac) == ESP_OK) {
+        mac_to_str(mac, sta_mac_str, sizeof(sta_mac_str));
+    }
 
-    lv_obj_t *c1 = mk_card(s_content, 0, 640);
-    mk_label(c1, "Access Point", &lv_font_montserrat_32, lv_color_hex(0x00d9ff), 10, 8);
+    /* --- Access Point (same fields and order as the web UI) --- */
+    lv_obj_t *c1 = mk_card(s_content, 0, 1080);
+    mk_label(c1, "Access Point Settings", &lv_font_montserrat_32, lv_color_hex(0x00d9ff), 10, 8);
     s_cfg_ap_ssid = mk_field(c1, "SSID", ap_ssid, false, 58);
     s_cfg_ap_pw = mk_field(c1, "Password", ap_passwd, true, 158);
-    s_cfg_ap_ip = mk_field(c1, "AP IP address", ap_ip_str, false, 258);
+    s_cfg_ap_ip = mk_field(c1, "AP IP Address", ap_ip_str, false, 258);
     s_cfg_hostname = mk_field(c1, "Hostname", hostname, false, 358);
-    s_cfg_dns = mk_field(c1, "DNS server (optional)", ap_dns, false, 458);
-    add_switch_row(c1, "Open network (no password)",
-                   ap_passwd == NULL || ap_passwd[0] == '\0', &s_cfg_ap_open, 558);
+    s_cfg_dns = mk_field(c1, "DNS Server", ap_dns, false, 458);
+    s_cfg_ap_mac = mk_field(c1, "MAC Address", ap_mac_str, false, 558);
+    s_cfg_ap_auth = mk_dropdown(c1, "Security",
+                                "WPA2/WPA3\nWPA2 only\nWPA3 only",
+                                ap_authmode > 2 ? 0 : ap_authmode, 658);
+    add_switch_row(c1, "NAT (uncheck for routed mode)", ap_nat_enabled != 0, &s_cfg_nat, 760);
+    add_switch_row(c1, "Enabled (AP interface active)", !ap_disabled, &s_cfg_ap_enabled, 830);
+    add_switch_row(c1, "Open (no password)",
+                   ap_passwd == NULL || ap_passwd[0] == '\0', &s_cfg_ap_open, 900);
+    add_switch_row(c1, "Hidden SSID", ap_ssid_hidden != 0, &s_cfg_hidden, 970);
 
-    lv_obj_t *c2 = mk_card(s_content, 652, 300);
-    mk_label(c2, "Options", &lv_font_montserrat_32, lv_color_hex(0x00d9ff), 10, 8);
-    add_switch_row(c2, "Hide SSID", ap_ssid_hidden != 0, &s_cfg_hidden, 50);
-    add_switch_row(c2, "Enable NAT", ap_nat_enabled != 0, &s_cfg_nat, 120);
-    add_switch_row(c2, "AP enabled", !ap_disabled, &s_cfg_ap_enabled, 190);
+    /* --- Station / uplink --- */
+    lv_obj_t *c2 = mk_card(s_content, 1100, 1080);
+    mk_label(c2, "Station Settings (Uplink)", &lv_font_montserrat_32, lv_color_hex(0x00d9ff), 10, 8);
+    s_cfg_sta_ssid = mk_field(c2, "SSID", ssid, false, 58);
+    s_cfg_sta_pw = mk_field(c2, "Password", passwd, true, 158);
+    add_switch_row(c2, "Open network (no password)",
+                   passwd == NULL || passwd[0] == '\0', &s_cfg_sta_open, 258);
+    mk_label(c2, "WPA2 Enterprise (optional)", &lv_font_montserrat_20,
+             lv_color_hex(0x8a93a6), 10, 334);
+    s_cfg_ent_user = mk_field(c2, "Username", ent_username, false, 370);
+    s_cfg_ent_ident = mk_field(c2, "Identity", ent_identity, false, 470);
+    s_cfg_eap = mk_dropdown(c2, "EAP Method", "Auto\nPEAP\nTTLS\nTLS",
+                            eap_method > 3 ? 0 : (int)eap_method, 570);
+    s_cfg_phase2 = mk_dropdown(c2, "TTLS Phase 2", "MSCHAPv2\nMSCHAP\nPAP\nCHAP",
+                               ttls_phase2 > 3 ? 0 : (int)ttls_phase2, 672);
+    add_switch_row(c2, "Use CA cert bundle", use_cert_bundle != 0, &s_cfg_cert, 772);
+    add_switch_row(c2, "Skip cert time check", disable_time_check != 0, &s_cfg_notime, 842);
+    s_cfg_sta_mac = mk_field(c2, "MAC Address", sta_mac_str, false, 912);
 
-    lv_obj_t *csta = mk_card(s_content, 964, 600);
-    mk_label(csta, "Uplink (Station)", &lv_font_montserrat_32, lv_color_hex(0x00d9ff), 10, 8);
-    s_cfg_sta_ssid = mk_field(csta, "SSID", ssid, false, 58);
-    s_cfg_sta_pw = mk_field(csta, "Password", passwd, true, 158);
-    s_cfg_sta_ip = mk_field(csta, "Static IP (optional)", static_ip, false, 258);
-    s_cfg_sta_mask = mk_field(csta, "Subnet mask", subnet_mask, false, 358);
-    s_cfg_sta_gw = mk_field(csta, "Gateway", gateway_addr, false, 458);
-    lv_obj_t *stahint = mk_label(csta, "Leave Static IP empty to use DHCP.",
-                                 &lv_font_montserrat_20, lv_color_hex(0x8a93a6), 10, 558);
-    lv_obj_set_width(stahint, 640);
+    /* --- Static IP --- */
+    lv_obj_t *c3 = mk_card(s_content, 2200, 480);
+    mk_label(c3, "Static IP Settings", &lv_font_montserrat_32, lv_color_hex(0x00d9ff), 10, 8);
+    s_cfg_sta_ip = mk_field(c3, "Static IP", static_ip, false, 58);
+    s_cfg_sta_mask = mk_field(c3, "Subnet Mask", subnet_mask, false, 158);
+    s_cfg_sta_gw = mk_field(c3, "Gateway", gateway_addr, false, 258);
+    lv_obj_t *sihint = mk_label(c3, "Leave empty for DHCP.", &lv_font_montserrat_20,
+                                lv_color_hex(0x8a93a6), 10, 358);
+    lv_obj_set_width(sihint, 640);
 
     lv_obj_t *save_btn = lv_button_create(s_content);
     lv_obj_set_size(save_btn, 680, 90);
-    lv_obj_set_pos(save_btn, 0, 1580);
+    lv_obj_set_pos(save_btn, 0, 2700);
     lv_obj_set_style_bg_color(save_btn, lv_color_hex(0x166534), 0);
     lv_obj_set_style_radius(save_btn, 20, 0);
     lv_obj_add_event_cb(save_btn, config_save_cb, LV_EVENT_CLICKED, NULL);
@@ -935,13 +1039,14 @@ static void build_config(void)
     lv_obj_set_style_text_color(sv, lv_color_white(), 0);
     lv_obj_center(sv);
 
-    s_cfg_err = mk_label(s_content, "", &lv_font_montserrat_20, lv_color_hex(0xff5252), 0, 1680);
+    s_cfg_err = mk_label(s_content, "", &lv_font_montserrat_20, lv_color_hex(0xff5252), 0, 2800);
     lv_obj_set_width(s_cfg_err, 680);
     lv_obj_set_style_text_align(s_cfg_err, LV_TEXT_ALIGN_CENTER, 0);
 
-    lv_obj_t *c3 = mk_card(s_content, 1750, 300);
-    mk_label(c3, "Device", &lv_font_montserrat_32, lv_color_hex(0x00d9ff), 10, 8);
-    lv_obj_t *rb = lv_button_create(c3);
+    /* --- Device --- */
+    lv_obj_t *cdev = mk_card(s_content, 2870, 300);
+    mk_label(cdev, "Device", &lv_font_montserrat_32, lv_color_hex(0x00d9ff), 10, 8);
+    lv_obj_t *rb = lv_button_create(cdev);
     lv_obj_set_size(rb, 320, 80);
     lv_obj_set_pos(rb, 10, 70);
     lv_obj_set_style_bg_color(rb, lv_color_hex(0x7f1d1d), 0);
@@ -953,19 +1058,19 @@ static void build_config(void)
     lv_obj_set_style_text_color(rbl, lv_color_white(), 0);
     lv_obj_center(rbl);
 
-    lv_obj_t *s_cfg_factory_btn = lv_button_create(c3);
-    lv_obj_set_size(s_cfg_factory_btn, 320, 80);
-    lv_obj_set_pos(s_cfg_factory_btn, 350, 70);
-    lv_obj_set_style_bg_color(s_cfg_factory_btn, lv_color_hex(0x4b1d1d), 0);
-    lv_obj_set_style_radius(s_cfg_factory_btn, 16, 0);
-    lv_obj_add_event_cb(s_cfg_factory_btn, config_factory_cb, LV_EVENT_CLICKED, NULL);
-    lv_obj_t *s_cfg_factory_lbl = lv_label_create(s_cfg_factory_btn);
-    lv_label_set_text(s_cfg_factory_lbl, "Factory defaults");
-    lv_obj_set_style_text_font(s_cfg_factory_lbl, &lv_font_montserrat_24, 0);
-    lv_obj_set_style_text_color(s_cfg_factory_lbl, lv_color_hex(0xff8a80), 0);
-    lv_obj_center(s_cfg_factory_lbl);
+    lv_obj_t *fbtn = lv_button_create(cdev);
+    lv_obj_set_size(fbtn, 320, 80);
+    lv_obj_set_pos(fbtn, 350, 70);
+    lv_obj_set_style_bg_color(fbtn, lv_color_hex(0x4b1d1d), 0);
+    lv_obj_set_style_radius(fbtn, 16, 0);
+    lv_obj_add_event_cb(fbtn, config_factory_cb, LV_EVENT_CLICKED, NULL);
+    lv_obj_t *flbl = lv_label_create(fbtn);
+    lv_label_set_text(flbl, "Factory defaults");
+    lv_obj_set_style_text_font(flbl, &lv_font_montserrat_24, 0);
+    lv_obj_set_style_text_color(flbl, lv_color_hex(0xff8a80), 0);
+    lv_obj_center(flbl);
 
-    lv_obj_t *fw = mk_label(c3, "Factory defaults erase WiFi, VPN, mappings and all settings.",
+    lv_obj_t *fw = mk_label(cdev, "Factory defaults erase WiFi, VPN, mappings and all settings.",
                             &lv_font_montserrat_20, lv_color_hex(0x8a93a6), 10, 170);
     lv_obj_set_width(fw, 660);
 }
