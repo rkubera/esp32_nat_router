@@ -1720,6 +1720,9 @@ lv_display_t* bsp_display_start(void)
                                  .buff_spiram = false,
                                  .sw_rotate   = true,
                              }};
+    /* The UI task also runs the periodic WiFi status RPC, whose
+     * wifi_sta_list_t lives on the stack; 7 KB is not enough. */
+    cfg.lvgl_port_cfg.task_stack = 16384;
     return bsp_display_start_with_config(&cfg);
 }
 
