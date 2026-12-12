@@ -506,6 +506,111 @@ static void build_setup(void)
     lv_obj_set_style_text_align(s_setup_err, LV_TEXT_ALIGN_CENTER, 0);
 }
 
+
+/* ---------- reusable confirmation modal ---------- */
+static lv_obj_t *s_modal;
+static void (*s_modal_ok_cb)(void *);
+static void *s_modal_ok_arg;
+
+static void modal_close(void)
+{
+    if (s_modal != NULL) {
+        lv_obj_delete(s_modal);
+        s_modal = NULL;
+    }
+}
+
+static void modal_cancel_cb(lv_event_t *e)
+{
+    (void)e;
+    modal_close();
+}
+
+static void modal_card_cb(lv_event_t *e)
+{
+    /* Keep clicks on the dialog from reaching the backdrop. */
+    lv_event_stop_bubbling(e);
+}
+
+static void modal_ok_cb(lv_event_t *e)
+{
+    void (*cb)(void *) = s_modal_ok_cb;
+    void *arg = s_modal_ok_arg;
+    modal_close();
+    if (cb != NULL) {
+        cb(arg);
+    }
+}
+
+static void modal_confirm(const char *title, const char *text, const char *ok_text,
+                          void (*cb)(void *), void *arg)
+{
+    modal_close();
+    s_modal_ok_cb = cb;
+    s_modal_ok_arg = arg;
+
+    s_modal = lv_obj_create(lv_layer_top());
+    lv_obj_set_size(s_modal, 720, 1280);
+    lv_obj_set_pos(s_modal, 0, 0);
+    lv_obj_set_style_bg_color(s_modal, lv_color_black(), 0);
+    lv_obj_set_style_bg_opa(s_modal, LV_OPA_60, 0);
+    lv_obj_set_style_border_width(s_modal, 0, 0);
+    lv_obj_set_style_radius(s_modal, 0, 0);
+    lv_obj_set_style_pad_all(s_modal, 0, 0);
+    lv_obj_clear_flag(s_modal, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_add_event_cb(s_modal, modal_cancel_cb, LV_EVENT_CLICKED, NULL);
+
+    lv_obj_t *card = lv_obj_create(s_modal);
+    lv_obj_set_size(card, 620, 400);
+    lv_obj_center(card);
+    lv_obj_set_style_bg_color(card, lv_color_hex(0x1f2a44), 0);
+    lv_obj_set_style_bg_opa(card, LV_OPA_COVER, 0);
+    lv_obj_set_style_radius(card, 20, 0);
+    lv_obj_set_style_border_width(card, 2, 0);
+    lv_obj_set_style_border_color(card, lv_color_hex(0x00d9ff), 0);
+    lv_obj_set_style_pad_all(card, 0, 0);
+    lv_obj_clear_flag(card, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_add_event_cb(card, modal_card_cb, LV_EVENT_CLICKED, NULL);
+
+    lv_obj_t *t = lv_label_create(card);
+    lv_label_set_text(t, title);
+    lv_obj_set_style_text_font(t, &lv_font_montserrat_32, 0);
+    lv_obj_set_style_text_color(t, lv_color_hex(0x00d9ff), 0);
+    lv_obj_set_pos(t, 20, 16);
+
+    lv_obj_t *m = lv_label_create(card);
+    lv_label_set_text(m, text);
+    lv_obj_set_width(m, 580);
+    lv_obj_set_pos(m, 20, 76);
+    lv_obj_set_style_text_font(m, &lv_font_montserrat_24, 0);
+    lv_obj_set_style_text_color(m, lv_color_white(), 0);
+    lv_label_set_long_mode(m, LV_LABEL_LONG_WRAP);
+
+    lv_obj_t *cancel = lv_button_create(card);
+    lv_obj_set_size(cancel, 280, 86);
+    lv_obj_set_pos(cancel, 20, 290);
+    lv_obj_set_style_bg_color(cancel, lv_color_hex(0x374151), 0);
+    lv_obj_set_style_radius(cancel, 16, 0);
+    lv_obj_add_event_cb(cancel, modal_cancel_cb, LV_EVENT_CLICKED, NULL);
+    lv_obj_t *cl = lv_label_create(cancel);
+    lv_label_set_text(cl, "Cancel");
+    lv_obj_set_style_text_font(cl, &lv_font_montserrat_24, 0);
+    lv_obj_set_style_text_color(cl, lv_color_white(), 0);
+    lv_obj_center(cl);
+
+    lv_obj_t *ok = lv_button_create(card);
+    lv_obj_set_size(ok, 280, 86);
+    lv_obj_set_pos(ok, 320, 290);
+    lv_obj_set_style_bg_color(ok, lv_color_hex(0x991b1b), 0);
+    lv_obj_set_style_radius(ok, 16, 0);
+    lv_obj_add_event_cb(ok, modal_ok_cb, LV_EVENT_CLICKED, NULL);
+    lv_obj_t *ol = lv_label_create(ok);
+    lv_label_set_text(ol, ok_text);
+    lv_obj_set_style_text_font(ol, &lv_font_montserrat_24, 0);
+    lv_obj_set_style_text_color(ol, lv_color_white(), 0);
+    lv_obj_center(ol);
+}
+
 static void page_refresh(ui_page_t page);
 
 static void nav_cb(lv_event_t *e)
@@ -725,20 +830,9 @@ static void config_reboot_cb(lv_event_t *e)
     esp_restart();
 }
 
-static bool s_cfg_factory_armed;
-static lv_obj_t *s_cfg_factory_btn;
-static lv_obj_t *s_cfg_factory_lbl;
-
-/* Two-step confirmation, then wipe every stored setting and reboot. */
-static void config_factory_cb(lv_event_t *e)
+static void factory_reset_now(void *arg)
 {
-    (void)e;
-    if (!s_cfg_factory_armed) {
-        s_cfg_factory_armed = true;
-        if (s_cfg_factory_lbl) lv_label_set_text(s_cfg_factory_lbl, "Tap again to reset");
-        if (s_cfg_factory_btn) lv_obj_set_style_bg_color(s_cfg_factory_btn, lv_color_hex(0xb45309), 0);
-        return;
-    }
+    (void)arg;
     ESP_LOGW(TAG, "Factory defaults: erasing NVS");
     nvs_flash_deinit();
     esp_err_t err = nvs_flash_erase();
@@ -746,6 +840,15 @@ static void config_factory_cb(lv_event_t *e)
         ESP_LOGE(TAG, "nvs_flash_erase failed: %s", esp_err_to_name(err));
     }
     esp_restart();
+}
+
+static void config_factory_cb(lv_event_t *e)
+{
+    (void)e;
+    modal_confirm("Factory defaults",
+                  "Erase WiFi, VPN, mappings and all other settings, "
+                  "then reboot the router?",
+                  "Erase & reboot", factory_reset_now, NULL);
 }
 
 static void build_config(void)
@@ -802,14 +905,13 @@ static void build_config(void)
     lv_obj_set_style_text_color(rbl, lv_color_white(), 0);
     lv_obj_center(rbl);
 
-    s_cfg_factory_armed = false;
-    s_cfg_factory_btn = lv_button_create(c3);
+    lv_obj_t *s_cfg_factory_btn = lv_button_create(c3);
     lv_obj_set_size(s_cfg_factory_btn, 320, 80);
     lv_obj_set_pos(s_cfg_factory_btn, 350, 70);
     lv_obj_set_style_bg_color(s_cfg_factory_btn, lv_color_hex(0x4b1d1d), 0);
     lv_obj_set_style_radius(s_cfg_factory_btn, 16, 0);
     lv_obj_add_event_cb(s_cfg_factory_btn, config_factory_cb, LV_EVENT_CLICKED, NULL);
-    s_cfg_factory_lbl = lv_label_create(s_cfg_factory_btn);
+    lv_obj_t *s_cfg_factory_lbl = lv_label_create(s_cfg_factory_btn);
     lv_label_set_text(s_cfg_factory_lbl, "Factory defaults");
     lv_obj_set_style_text_font(s_cfg_factory_lbl, &lv_font_montserrat_24, 0);
     lv_obj_set_style_text_color(s_cfg_factory_lbl, lv_color_hex(0xff8a80), 0);
@@ -1565,23 +1667,21 @@ static void vpn_delete_task(void *arg)
     vTaskDelete(NULL);
 }
 
-static bool s_vpn_del_armed;
-static lv_obj_t *s_vpn_del_btn;
-static lv_obj_t *s_vpn_del_lbl;
-
-static void vpn_delete_cb(lv_event_t *e)
+static void vpn_delete_now(void *arg)
 {
-    (void)e;
-    if (!s_vpn_del_armed) {
-        s_vpn_del_armed = true;
-        if (s_vpn_del_lbl) lv_label_set_text(s_vpn_del_lbl, "Tap again to delete");
-        if (s_vpn_del_btn) lv_obj_set_style_bg_color(s_vpn_del_btn, lv_color_hex(0x991b1b), 0);
-        return;
-    }
+    (void)arg;
     if (s_vpn_err) lv_label_set_text(s_vpn_err, "");
     if (xTaskCreate(vpn_delete_task, "vpn_delete", 4096, NULL, 5, NULL) != pdPASS) {
         if (s_vpn_err) lv_label_set_text(s_vpn_err, "Failed to delete configuration");
     }
+}
+
+static void vpn_delete_cb(lv_event_t *e)
+{
+    (void)e;
+    modal_confirm("Delete configuration",
+                  "Remove the saved WireGuard keys and disable the VPN?",
+                  "Delete", vpn_delete_now, NULL);
 }
 
 static void vpn_manual_open_cb(lv_event_t *e)
@@ -1673,21 +1773,18 @@ static void build_vpn(void)
     lv_obj_center(scl);
 
     /* Delete is only useful when something is stored. */
-    s_vpn_del_armed = false;
-    s_vpn_del_btn = NULL;
-    s_vpn_del_lbl = NULL;
     if (has_cfg) {
-        s_vpn_del_btn = lv_button_create(s_content);
-        lv_obj_set_size(s_vpn_del_btn, 680, 80);
-        lv_obj_set_pos(s_vpn_del_btn, 0, 640);
-        lv_obj_set_style_bg_color(s_vpn_del_btn, lv_color_hex(0x4b1d1d), 0);
-        lv_obj_set_style_radius(s_vpn_del_btn, 16, 0);
-        lv_obj_add_event_cb(s_vpn_del_btn, vpn_delete_cb, LV_EVENT_CLICKED, NULL);
-        s_vpn_del_lbl = lv_label_create(s_vpn_del_btn);
-        lv_label_set_text(s_vpn_del_lbl, "Delete configuration");
-        lv_obj_set_style_text_font(s_vpn_del_lbl, &lv_font_montserrat_24, 0);
-        lv_obj_set_style_text_color(s_vpn_del_lbl, lv_color_hex(0xff8a80), 0);
-        lv_obj_center(s_vpn_del_lbl);
+        lv_obj_t *del = lv_button_create(s_content);
+        lv_obj_set_size(del, 680, 80);
+        lv_obj_set_pos(del, 0, 640);
+        lv_obj_set_style_bg_color(del, lv_color_hex(0x4b1d1d), 0);
+        lv_obj_set_style_radius(del, 16, 0);
+        lv_obj_add_event_cb(del, vpn_delete_cb, LV_EVENT_CLICKED, NULL);
+        lv_obj_t *dl = lv_label_create(del);
+        lv_label_set_text(dl, "Delete configuration");
+        lv_obj_set_style_text_font(dl, &lv_font_montserrat_24, 0);
+        lv_obj_set_style_text_color(dl, lv_color_hex(0xff8a80), 0);
+        lv_obj_center(dl);
     }
 
     s_vpn_err = mk_label(s_content, "", &lv_font_montserrat_20, lv_color_hex(0xff5252), 0, 744);
@@ -1873,6 +1970,7 @@ static void build_vpn_qr(void)
 
 static void page_refresh(ui_page_t page)
 {
+    modal_close();
     if (s_page == PAGE_VPN_QR && page != PAGE_VPN_QR) {
         tab5_qr_stop();
     }
