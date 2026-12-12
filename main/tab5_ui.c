@@ -77,9 +77,15 @@ typedef void (*kb_done_cb_t)(const char *text, void *user);
 typedef struct {
     lv_obj_t *modal;
     lv_obj_t *ta;
+    lv_obj_t *keys;
     kb_done_cb_t cb;
     void *user;
+    bool shift;
+    bool symbols;
+    bool close_ok;
 } kb_ctx_t;
+
+static kb_ctx_t *s_kb_ctx;
 
 static void kb_close(kb_ctx_t *ctx, bool ok)
 {
@@ -97,14 +103,177 @@ static void kb_close(kb_ctx_t *ctx, bool ok)
     }
 }
 
-static void kb_event_cb(lv_event_t *e)
+#define KB_KEY_DEL     0x100
+#define KB_KEY_SHIFT   0x101
+#define KB_KEY_SYMBOLS 0x102
+#define KB_KEY_SPACE   0x103
+#define KB_KEY_OK      0x104
+#define KB_KEY_CANCEL  0x105
+
+static void kb_build(kb_ctx_t *ctx);
+
+static void kb_rebuild_async(void *p)
 {
-    kb_ctx_t *ctx = (kb_ctx_t *)lv_event_get_user_data(e);
-    lv_event_code_t code = lv_event_get_code(e);
-    if (code == LV_EVENT_READY) {
-        kb_close(ctx, true);
-    } else if (code == LV_EVENT_CANCEL) {
-        kb_close(ctx, false);
+    if (p) {
+        kb_build((kb_ctx_t *)p);
+    }
+}
+
+static void kb_close_async(void *p)
+{
+    kb_ctx_t *ctx = (kb_ctx_t *)p;
+    if (ctx == NULL) {
+        return;
+    }
+    s_kb_ctx = NULL;
+    kb_close(ctx, ctx->close_ok);
+}
+
+static void key_event_cb(lv_event_t *e)
+{
+    kb_ctx_t *ctx = s_kb_ctx;
+    if (ctx == NULL) {
+        return;
+    }
+    uint32_t code = (uint32_t)(uintptr_t)lv_event_get_user_data(e);
+
+    if (code < 0x100) {
+        char c = (char)code;
+        if (ctx->shift && c >= 'a' && c <= 'z') {
+            c -= 32;
+        }
+        lv_textarea_add_char(ctx->ta, (uint32_t)c);
+        return;
+    }
+
+    switch (code) {
+    case KB_KEY_DEL:
+        lv_textarea_delete_char(ctx->ta);
+        break;
+    case KB_KEY_SPACE:
+        lv_textarea_add_char(ctx->ta, ' ');
+        break;
+    case KB_KEY_SHIFT:
+        ctx->shift = !ctx->shift;
+        lv_async_call(kb_rebuild_async, ctx);
+        break;
+    case KB_KEY_SYMBOLS:
+        ctx->symbols = !ctx->symbols;
+        lv_async_call(kb_rebuild_async, ctx);
+        break;
+    case KB_KEY_OK:
+        ctx->close_ok = true;
+        lv_async_call(kb_close_async, ctx);
+        break;
+    case KB_KEY_CANCEL:
+        ctx->close_ok = false;
+        lv_async_call(kb_close_async, ctx);
+        break;
+    default:
+        break;
+    }
+}
+
+static lv_obj_t *kb_row(kb_ctx_t *ctx)
+{
+    lv_obj_t *row = lv_obj_create(ctx->keys);
+    lv_obj_set_size(row, 660, 100);
+    lv_obj_set_style_bg_opa(row, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_border_width(row, 0, 0);
+    lv_obj_set_style_pad_all(row, 0, 0);
+    lv_obj_set_style_pad_column(row, 6, 0);
+    lv_obj_set_flex_flow(row, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(row, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_clear_flag(row, LV_OBJ_FLAG_SCROLLABLE);
+    return row;
+}
+
+static void kb_add_key(kb_ctx_t *ctx, lv_obj_t *row, const char *label, uint32_t code,
+                       int grow, uint32_t bg, const lv_font_t *font)
+{
+    (void)ctx;
+    lv_obj_t *btn = lv_button_create(row);
+    lv_obj_set_height(btn, 100);
+    lv_obj_set_width(btn, 0);
+    lv_obj_set_flex_grow(btn, grow);
+    lv_obj_set_style_bg_color(btn, lv_color_hex(bg), 0);
+    lv_obj_set_style_bg_color(btn, lv_color_hex(0x2d3f66), LV_STATE_PRESSED);
+    lv_obj_set_style_bg_opa(btn, LV_OPA_COVER, 0);
+    lv_obj_set_style_radius(btn, 12, 0);
+    lv_obj_set_style_border_width(btn, 0, 0);
+    lv_obj_set_style_shadow_width(btn, 0, 0);
+
+    lv_obj_t *l = lv_label_create(btn);
+    lv_label_set_text(l, label);
+    lv_obj_set_style_text_font(l, font, 0);
+    lv_obj_set_style_text_color(l, lv_color_white(), 0);
+    lv_obj_center(l);
+
+    lv_obj_add_event_cb(btn, key_event_cb, LV_EVENT_CLICKED, (void *)(uintptr_t)code);
+}
+
+static void kb_add_char_row(kb_ctx_t *ctx, const char *chars)
+{
+    lv_obj_t *row = kb_row(ctx);
+    for (const char *p = chars; *p; p++) {
+        char label[2] = { *p, 0 };
+        char code = *p;
+        if (ctx->shift && code >= 'a' && code <= 'z') {
+            label[0] = code - 32;
+        }
+        kb_add_key(ctx, row, label, (uint32_t)(unsigned char)code, 1, 0x1f2a44,
+                   &lv_font_montserrat_28);
+    }
+}
+
+static void kb_build(kb_ctx_t *ctx)
+{
+    if (ctx == NULL || ctx->keys == NULL) {
+        return;
+    }
+    lv_obj_clean(ctx->keys);
+
+    if (!ctx->symbols) {
+        kb_add_char_row(ctx, "1234567890");
+        kb_add_char_row(ctx, "qwertyuiop");
+        kb_add_char_row(ctx, "asdfghjkl;");
+
+        lv_obj_t *r4 = kb_row(ctx);
+        kb_add_key(ctx, r4, "SHIFT", KB_KEY_SHIFT, 2, 0x0f3460, &lv_font_montserrat_20);
+        for (const char *p = "zxcvbnm"; *p; p++) {
+            char label[2] = { *p, 0 };
+            if (ctx->shift) label[0] = *p - 32;
+            kb_add_key(ctx, r4, label, (uint32_t)(unsigned char)*p, 1, 0x1f2a44,
+                       &lv_font_montserrat_28);
+        }
+        kb_add_key(ctx, r4, "DEL", KB_KEY_DEL, 1, 0x0f3460, &lv_font_montserrat_20);
+
+        lv_obj_t *r5 = kb_row(ctx);
+        kb_add_key(ctx, r5, "?123", KB_KEY_SYMBOLS, 2, 0x0f3460, &lv_font_montserrat_20);
+        kb_add_key(ctx, r5, "SPACE", KB_KEY_SPACE, 5, 0x1f2a44, &lv_font_montserrat_20);
+        kb_add_key(ctx, r5, ".", (uint32_t)'.', 1, 0x1f2a44, &lv_font_montserrat_28);
+        kb_add_key(ctx, r5, "OK", KB_KEY_OK, 1, 0x166534, &lv_font_montserrat_24);
+        kb_add_key(ctx, r5, "X", KB_KEY_CANCEL, 1, 0x7f1d1d, &lv_font_montserrat_24);
+    } else {
+        kb_add_char_row(ctx, "!@#$%^&*()");
+        kb_add_char_row(ctx, "-_=+[]{};:");
+        kb_add_char_row(ctx, "'\",./\\|<>?");
+
+        lv_obj_t *r4 = kb_row(ctx);
+        const char *extra = "~`|<>?;:[]";
+        for (const char *p = extra; *p; p++) {
+            char label[2] = { *p, 0 };
+            kb_add_key(ctx, r4, label, (uint32_t)(unsigned char)*p, 1, 0x1f2a44,
+                       &lv_font_montserrat_28);
+        }
+        kb_add_key(ctx, r4, "DEL", KB_KEY_DEL, 1, 0x0f3460, &lv_font_montserrat_20);
+
+        lv_obj_t *r5 = kb_row(ctx);
+        kb_add_key(ctx, r5, "ABC", KB_KEY_SYMBOLS, 2, 0x0f3460, &lv_font_montserrat_20);
+        kb_add_key(ctx, r5, "SPACE", KB_KEY_SPACE, 5, 0x1f2a44, &lv_font_montserrat_20);
+        kb_add_key(ctx, r5, ".", (uint32_t)'.', 1, 0x1f2a44, &lv_font_montserrat_28);
+        kb_add_key(ctx, r5, "OK", KB_KEY_OK, 1, 0x166534, &lv_font_montserrat_24);
+        kb_add_key(ctx, r5, "X", KB_KEY_CANCEL, 1, 0x7f1d1d, &lv_font_montserrat_24);
     }
 }
 
@@ -159,13 +328,19 @@ static void open_keyboard(const char *title, const char *initial, bool password,
     lv_obj_set_style_border_width(ta, 1, 0);
     lv_obj_set_style_radius(ta, 12, 0);
 
-    lv_obj_t *kb = lv_keyboard_create(panel);
-    lv_obj_set_pos(kb, 20, 160);
-    lv_obj_set_size(kb, 660, 580);
-    lv_keyboard_set_textarea(kb, ta);
-    lv_keyboard_set_mode(kb, LV_KEYBOARD_MODE_TEXT_LOWER);
-    lv_obj_add_event_cb(kb, kb_event_cb, LV_EVENT_READY, ctx);
-    lv_obj_add_event_cb(kb, kb_event_cb, LV_EVENT_CANCEL, ctx);
+    lv_obj_t *keys = lv_obj_create(panel);
+    ctx->keys = keys;
+    lv_obj_set_pos(keys, 20, 160);
+    lv_obj_set_size(keys, 660, 580);
+    lv_obj_set_style_bg_opa(keys, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_border_width(keys, 0, 0);
+    lv_obj_set_style_pad_all(keys, 0, 0);
+    lv_obj_set_style_pad_row(keys, 8, 0);
+    lv_obj_set_flex_flow(keys, LV_FLEX_FLOW_COLUMN);
+    lv_obj_clear_flag(keys, LV_OBJ_FLAG_SCROLLABLE);
+
+    s_kb_ctx = ctx;
+    kb_build(ctx);
 }
 
 static void ta_set_text_cb(const char *text, void *user)
@@ -464,6 +639,97 @@ static void build_placeholder(ui_page_t page)
 }
 
 
+
+/* ---------- Configuration: AP settings ---------- */
+static lv_obj_t *s_cfg_ap_ssid, *s_cfg_ap_pw, *s_cfg_ap_ip, *s_cfg_hostname, *s_cfg_dns;
+static lv_obj_t *s_cfg_hidden, *s_cfg_nat, *s_cfg_ap_enabled, *s_cfg_err;
+
+static void add_switch_row(lv_obj_t *card, const char *text, bool on, lv_obj_t **out, int y)
+{
+    mk_label(card, text, &lv_font_montserrat_24, lv_color_hex(0xffffff), 10, y + 8);
+    lv_obj_t *sw = lv_switch_create(card);
+    lv_obj_set_size(sw, 100, 50);
+    lv_obj_set_pos(sw, 540, y);
+    if (on) {
+        lv_obj_add_state(sw, LV_STATE_CHECKED);
+    }
+    *out = sw;
+}
+
+static void config_save_cb(lv_event_t *e)
+{
+    (void)e;
+    const char *ap_ssid_txt = lv_textarea_get_text(s_cfg_ap_ssid);
+    const char *ap_pw = lv_textarea_get_text(s_cfg_ap_pw);
+    const char *ap_ip_txt = lv_textarea_get_text(s_cfg_ap_ip);
+    const char *host = lv_textarea_get_text(s_cfg_hostname);
+    const char *dns = lv_textarea_get_text(s_cfg_dns);
+
+    if (strlen(ap_pw) > 0 && strlen(ap_pw) < 8) {
+        lv_label_set_text(s_cfg_err, "AP password must be empty or at least 8 characters");
+        return;
+    }
+    if (esp_ip4addr_aton(ap_ip_txt) == 0) {
+        lv_label_set_text(s_cfg_err, "Invalid AP IP address");
+        return;
+    }
+    if (dns[0] && esp_ip4addr_aton(dns) == 0) {
+        lv_label_set_text(s_cfg_err, "Invalid DNS address");
+        return;
+    }
+
+    set_config_param_str("ap_ssid", ap_ssid_txt);
+    set_config_param_str("ap_passwd", ap_pw);
+    set_config_param_str("ap_ip", ap_ip_txt);
+    set_config_param_str("hostname", host);
+    set_config_param_str("ap_dns", dns);
+    set_config_param_int("ap_hidden", lv_obj_has_state(s_cfg_hidden, LV_STATE_CHECKED) ? 1 : 0);
+    set_config_param_int("ap_nat", lv_obj_has_state(s_cfg_nat, LV_STATE_CHECKED) ? 1 : 0);
+    set_config_param_int("ap_disabled", lv_obj_has_state(s_cfg_ap_enabled, LV_STATE_CHECKED) ? 0 : 1);
+    esp_restart();
+}
+
+static void build_config(void)
+{
+    s_cfg_err = NULL;
+    char ap_ip_str[16] = "";
+    if (my_ap_ip) {
+        esp_ip4_addr_t a;
+        a.addr = my_ap_ip;
+        snprintf(ap_ip_str, sizeof(ap_ip_str), IPSTR, IP2STR(&a));
+    }
+
+    lv_obj_t *c1 = mk_card(s_content, 0, 620);
+    mk_label(c1, "Access Point", &lv_font_montserrat_32, lv_color_hex(0x00d9ff), 10, 8);
+    s_cfg_ap_ssid = mk_field(c1, "SSID", ap_ssid, false, 58);
+    s_cfg_ap_pw = mk_field(c1, "Password", ap_passwd, true, 158);
+    s_cfg_ap_ip = mk_field(c1, "AP IP address", ap_ip_str, false, 258);
+    s_cfg_hostname = mk_field(c1, "Hostname", hostname, false, 358);
+    s_cfg_dns = mk_field(c1, "DNS server (optional)", ap_dns, false, 458);
+
+    lv_obj_t *c2 = mk_card(s_content, 632, 250);
+    mk_label(c2, "Options", &lv_font_montserrat_32, lv_color_hex(0x00d9ff), 10, 8);
+    add_switch_row(c2, "Hide SSID", ap_ssid_hidden != 0, &s_cfg_hidden, 60);
+    add_switch_row(c2, "Enable NAT", ap_nat_enabled != 0, &s_cfg_nat, 130);
+    add_switch_row(c2, "AP enabled", !ap_disabled, &s_cfg_ap_enabled, 200);
+
+    lv_obj_t *save_btn = lv_button_create(s_content);
+    lv_obj_set_size(save_btn, 680, 90);
+    lv_obj_set_pos(save_btn, 0, 900);
+    lv_obj_set_style_bg_color(save_btn, lv_color_hex(0x166534), 0);
+    lv_obj_set_style_radius(save_btn, 20, 0);
+    lv_obj_add_event_cb(save_btn, config_save_cb, LV_EVENT_CLICKED, NULL);
+    lv_obj_t *sv = lv_label_create(save_btn);
+    lv_label_set_text(sv, "Save & Reboot");
+    lv_obj_set_style_text_font(sv, &lv_font_montserrat_28, 0);
+    lv_obj_set_style_text_color(sv, lv_color_white(), 0);
+    lv_obj_center(sv);
+
+    s_cfg_err = mk_label(s_content, "", &lv_font_montserrat_20, lv_color_hex(0xff5252), 0, 1010);
+    lv_obj_set_width(s_cfg_err, 680);
+    lv_obj_set_style_text_align(s_cfg_err, LV_TEXT_ALIGN_CENTER, 0);
+}
+
 /* ---------- WiFi scan ---------- */
 static lv_obj_t *s_scan_list;
 static volatile bool s_scan_running;
@@ -587,6 +853,9 @@ static void page_refresh(ui_page_t page)
     s_setup_err = NULL;
     s_ap_ssid_ta = s_ap_pw_ta = s_sta_ssid_ta = s_sta_pw_ta = NULL;
     s_scan_list = NULL;
+    s_cfg_err = NULL;
+    s_cfg_ap_ssid = s_cfg_ap_pw = s_cfg_ap_ip = s_cfg_hostname = s_cfg_dns = NULL;
+    s_cfg_hidden = s_cfg_nat = s_cfg_ap_enabled = NULL;
     s_page = page;
     lv_label_set_text(s_title, page_title(page));
     if (page == PAGE_INDEX) {
@@ -600,6 +869,8 @@ static void page_refresh(ui_page_t page)
             build_setup();
         } else if (page == PAGE_SCAN) {
             build_scan();
+        } else if (page == PAGE_CONFIG) {
+            build_config();
         } else {
             build_placeholder(page);
         }
