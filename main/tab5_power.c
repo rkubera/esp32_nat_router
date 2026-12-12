@@ -121,6 +121,7 @@ void tab5_power_read(tab5_power_state_t *st)
         s_idle_ticks = 0;
         s_soc = soc_from_voltage(st->voltage);
     }
+    st->charging = charging;
     st->usb = external;
     st->percent = s_soc;
     st->valid = true;

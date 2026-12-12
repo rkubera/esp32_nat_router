@@ -11,6 +11,7 @@ typedef struct {
     float voltage;   /* battery bus voltage in V */
     float current;   /* A, positive = discharging, negative = charging */
     bool usb;        /* USB-C present / charging */
+    bool charging;   /* current is flowing into the pack */
     int percent;     /* 0..100 from the 2S pack voltage */
 } tab5_power_state_t;
 
