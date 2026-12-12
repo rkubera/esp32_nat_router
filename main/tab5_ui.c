@@ -29,6 +29,11 @@
 #include "accel_gyro_bmi270.h"
 #include "tab5_beep.h"
 
+/* Router-only test switch: 1 = no display/UI/IMU/battery, just the router. */
+#ifndef TAB5_HEADLESS
+#define TAB5_HEADLESS 1
+#endif
+
 static const char *TAG = "tab5_ui";
 static lv_display_t *s_disp;
 
@@ -2094,14 +2099,24 @@ void tab5_ui_init(void)
     }
 
     bsp_io_expander_pi4ioe_init(bsp_i2c_get_handle());
+
+    /* The C6 needs this even when the UI is disabled. */
+    bsp_set_wifi_power_enable(true);
+    bsp_reset_tp();
+
+#if TAB5_HEADLESS
+    /* Router-only test: no display/LVGL/touch/IMU/battery UI. The LVGL
+     * draw buffers would otherwise take a large chunk of internal DMA
+     * memory, which the SDIO transport needs. */
+    ESP_LOGW(TAG, "headless mode: display, UI, IMU and battery disabled");
+    return;
+#else
     tab5_power_init();
     tab5_beep_init();
     if (accel_gyro_bmi270_init(bsp_i2c_get_handle()) == ESP_OK) {
         accel_gyro_bmi270_clear_irq_int();
         accel_gyro_bmi270_enable_sensor();
     }
-    bsp_set_wifi_power_enable(true);
-    bsp_reset_tp();
 
     s_disp = bsp_display_start();
     if (s_disp == NULL) {
@@ -2110,6 +2125,7 @@ void tab5_ui_init(void)
     }
     bsp_display_backlight_on();
     ESP_LOGI(TAG, "display ready: %dx%d", BSP_LCD_H_RES, BSP_LCD_V_RES);
+#endif
 }
 
 void tab5_ui_start(void)
