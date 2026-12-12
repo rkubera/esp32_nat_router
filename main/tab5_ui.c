@@ -129,6 +129,16 @@ static void kb_close_async(void *p)
     kb_close(ctx, ctx->close_ok);
 }
 
+static void kb_backdrop_cb(lv_event_t *e)
+{
+    kb_ctx_t *ctx = s_kb_ctx;
+    if (ctx == NULL || lv_event_get_target(e) != ctx->modal) {
+        return;
+    }
+    ctx->close_ok = false;
+    lv_async_call(kb_close_async, ctx);
+}
+
 static void key_event_cb(lv_event_t *e)
 {
     kb_ctx_t *ctx = s_kb_ctx;
@@ -177,7 +187,7 @@ static void key_event_cb(lv_event_t *e)
 static lv_obj_t *kb_row(kb_ctx_t *ctx)
 {
     lv_obj_t *row = lv_obj_create(ctx->keys);
-    lv_obj_set_size(row, 660, 100);
+    lv_obj_set_size(row, 656, 100);
     lv_obj_set_style_bg_opa(row, LV_OPA_TRANSP, 0);
     lv_obj_set_style_border_width(row, 0, 0);
     lv_obj_set_style_pad_all(row, 0, 0);
@@ -252,8 +262,7 @@ static void kb_build(kb_ctx_t *ctx)
         kb_add_key(ctx, r5, "?123", KB_KEY_SYMBOLS, 2, 0x0f3460, &lv_font_montserrat_20);
         kb_add_key(ctx, r5, "SPACE", KB_KEY_SPACE, 5, 0x1f2a44, &lv_font_montserrat_20);
         kb_add_key(ctx, r5, ".", (uint32_t)'.', 1, 0x1f2a44, &lv_font_montserrat_28);
-        kb_add_key(ctx, r5, "OK", KB_KEY_OK, 1, 0x166534, &lv_font_montserrat_24);
-        kb_add_key(ctx, r5, "X", KB_KEY_CANCEL, 1, 0x7f1d1d, &lv_font_montserrat_24);
+        kb_add_key(ctx, r5, "OK", KB_KEY_OK, 2, 0x166534, &lv_font_montserrat_24);
     } else {
         kb_add_char_row(ctx, "!@#$%^&*()");
         kb_add_char_row(ctx, "-_=+[]{};:");
@@ -272,8 +281,7 @@ static void kb_build(kb_ctx_t *ctx)
         kb_add_key(ctx, r5, "ABC", KB_KEY_SYMBOLS, 2, 0x0f3460, &lv_font_montserrat_20);
         kb_add_key(ctx, r5, "SPACE", KB_KEY_SPACE, 5, 0x1f2a44, &lv_font_montserrat_20);
         kb_add_key(ctx, r5, ".", (uint32_t)'.', 1, 0x1f2a44, &lv_font_montserrat_28);
-        kb_add_key(ctx, r5, "OK", KB_KEY_OK, 1, 0x166534, &lv_font_montserrat_24);
-        kb_add_key(ctx, r5, "X", KB_KEY_CANCEL, 1, 0x7f1d1d, &lv_font_montserrat_24);
+        kb_add_key(ctx, r5, "OK", KB_KEY_OK, 2, 0x166534, &lv_font_montserrat_24);
     }
 }
 
@@ -297,6 +305,7 @@ static void open_keyboard(const char *title, const char *initial, bool password,
     lv_obj_set_style_pad_all(modal, 0, 0);
     lv_obj_add_flag(modal, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_clear_flag(modal, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_add_event_cb(modal, kb_backdrop_cb, LV_EVENT_CLICKED, NULL);
 
     lv_obj_t *panel = lv_obj_create(modal);
     lv_obj_set_size(panel, 700, 780);
@@ -309,12 +318,12 @@ static void open_keyboard(const char *title, const char *initial, bool password,
     lv_obj_set_style_pad_all(panel, 20, 0);
     lv_obj_clear_flag(panel, LV_OBJ_FLAG_SCROLLABLE);
 
-    mk_label(panel, title, &lv_font_montserrat_32, lv_color_hex(0x00d9ff), 10, 8);
+    mk_label(panel, title, &lv_font_montserrat_32, lv_color_hex(0x00d9ff), 0, 0);
 
     lv_obj_t *ta = lv_textarea_create(panel);
     ctx->ta = ta;
-    lv_obj_set_pos(ta, 20, 66);
-    lv_obj_set_size(ta, 660, 72);
+    lv_obj_set_pos(ta, 0, 48);
+    lv_obj_set_size(ta, 656, 72);
     lv_textarea_set_one_line(ta, true);
     lv_textarea_set_max_length(ta, 64);
     lv_textarea_set_text(ta, initial ? initial : "");
@@ -330,8 +339,8 @@ static void open_keyboard(const char *title, const char *initial, bool password,
 
     lv_obj_t *keys = lv_obj_create(panel);
     ctx->keys = keys;
-    lv_obj_set_pos(keys, 20, 160);
-    lv_obj_set_size(keys, 660, 580);
+    lv_obj_set_pos(keys, 0, 136);
+    lv_obj_set_size(keys, 656, 580);
     lv_obj_set_style_bg_opa(keys, LV_OPA_TRANSP, 0);
     lv_obj_set_style_border_width(keys, 0, 0);
     lv_obj_set_style_pad_all(keys, 0, 0);
