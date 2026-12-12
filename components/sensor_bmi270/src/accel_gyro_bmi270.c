@@ -206,9 +206,9 @@ bool accel_gyro_bmi270_motion_irq(void)
     // /* 1LSB equals to 0.48mg. Default is 83mg, setting to 50mg. */
     // config.cfg.any_motion.threshold = 0x68;
 
-    /* Short, low threshold: a knock/tap wakes the screen. */
+    /* A deliberate knock is several hundred mg; ignore normal handling. */
     config.cfg.any_motion.duration  = 0x01;
-    config.cfg.any_motion.threshold = 0x60;
+    config.cfg.any_motion.threshold = 0xA0;
 
     /* Set new configurations. */
     rslt = bmi270_set_sensor_config(&config, 1, &bmi270);

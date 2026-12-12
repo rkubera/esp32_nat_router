@@ -614,34 +614,44 @@ static void screen_activity_cb(lv_event_t *e)
 static void imu_wake_task(void *arg)
 {
     (void)arg;
-    bool was_off = false;
-    bool armed = false;
+    bool tracking = false;
+    int samples = 0;
+    float baseline = 0.0f;
+
     for (;;) {
-        vTaskDelay(pdMS_TO_TICKS(100));
+        vTaskDelay(pdMS_TO_TICKS(40));
         if (!s_screen_off) {
-            was_off = false;
-            armed = false;
+            tracking = false;
+            samples = 0;
             continue;
         }
-        if (!was_off || !armed) {
-            was_off = true;
-            if (accel_gyro_bmi270_motion_irq()) {
-                accel_gyro_bmi270_clear_irq_int();
-                armed = true;
+        if (!tracking) {
+            tracking = true;
+            samples = 0;
+            baseline = 0.0f;
+            continue;
+        }
+
+        struct bmi2_sens_data d = {0};
+        accel_gyro_bmi270_get_data(&d);
+        float mag = sqrtf((float)d.acc.x * d.acc.x + (float)d.acc.y * d.acc.y +
+                          (float)d.acc.z * d.acc.z);
+        if (mag <= 0.0f) {
+            continue;
+        }
+        if (samples < 5) {
+            /* Average a few resting samples to learn the current 1 g level. */
+            baseline += mag;
+            samples++;
+            if (samples == 5) {
+                baseline /= 5.0f;
             }
+            continue;
         }
-        bool wake = accel_gyro_bmi270_check_irq();
-        if (!wake) {
-            /* A knock makes |a| deviate far from 1 g (8192 LSB). */
-            struct bmi2_sens_data d;
-            accel_gyro_bmi270_get_data(&d);
-            float mag = sqrtf((float)d.acc.x * d.acc.x + (float)d.acc.y * d.acc.y +
-                              (float)d.acc.z * d.acc.z);
-            wake = mag > 0.0f && (mag < 5500.0f || mag > 11500.0f);
-        }
-        if (wake) {
-            accel_gyro_bmi270_clear_irq_int();
-            armed = false;
+        /* Ambient noise stays within ~1%; a light tap is well above 12%. */
+        if (fabsf(mag - baseline) > baseline * 0.12f) {
+            tracking = false;
+            samples = 0;
             screen_on();
         }
     }
