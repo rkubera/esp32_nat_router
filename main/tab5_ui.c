@@ -1339,6 +1339,123 @@ static void build_firewall(void)
     }
 }
 
+
+/* ---------- VPN ---------- */
+static lv_obj_t *s_vpn_err;
+
+static void vpn_toggle_cb(lv_event_t *e)
+{
+    (void)e;
+    set_config_param_int("vpn_enabled", vpn_enabled ? 0 : 1);
+    esp_restart();
+}
+
+static void vpn_import_sd_cb(lv_event_t *e)
+{
+    (void)e;
+    if (s_vpn_err) {
+        lv_label_set_text(s_vpn_err, "");
+    }
+
+    esp_err_t err = bsp_sdcard_init("/sdcard", 5);
+    if (err != ESP_OK && err != ESP_ERR_INVALID_STATE) {
+        if (s_vpn_err) lv_label_set_text(s_vpn_err, "SD card not available");
+        return;
+    }
+
+    FILE *f = fopen("/sdcard/wg.conf", "r");
+    if (f == NULL) {
+        if (s_vpn_err) lv_label_set_text(s_vpn_err, "No /sdcard/wg.conf found");
+        return;
+    }
+
+    char *buf = calloc(1, 4097);
+    if (buf == NULL) {
+        fclose(f);
+        if (s_vpn_err) lv_label_set_text(s_vpn_err, "Out of memory");
+        return;
+    }
+    size_t n = fread(buf, 1, 4096, f);
+    fclose(f);
+    buf[n] = '\0';
+
+    err = vpn_import_conf(buf);
+    free(buf);
+    if (err != ESP_OK) {
+        if (s_vpn_err) lv_label_set_text(s_vpn_err, "Invalid WireGuard config");
+        return;
+    }
+    set_config_param_int("vpn_enabled", 1);
+    esp_restart();
+}
+
+static void vpn_row(lv_obj_t *card, const char *label, const char *value, int y)
+{
+    mk_label(card, label, &lv_font_montserrat_24, lv_color_hex(0x8a93a6), 10, y);
+    lv_obj_t *v = mk_label(card, value, &lv_font_montserrat_24, lv_color_white(), 240, y);
+    lv_obj_set_width(v, 400);
+}
+
+static void build_vpn(void)
+{
+    s_vpn_err = NULL;
+
+    lv_obj_t *card = mk_card(s_content, 0, 420);
+    mk_label(card, "WireGuard VPN", &lv_font_montserrat_32, lv_color_hex(0x00d9ff), 10, 8);
+
+    char buf[160];
+    vpn_row(card, "Enabled", vpn_enabled ? "Yes" : "No", 60);
+
+    const char *state;
+    if (!vpn_enabled) state = "Off";
+    else if (vpn_is_connected()) state = "Connected";
+    else if (vpn_connected) state = "Handshake pending";
+    else state = "Disconnected";
+    vpn_row(card, "State", state, 124);
+
+    vpn_row(card, "Endpoint", (vpn_endpoint && vpn_endpoint[0]) ? vpn_endpoint : "-", 188);
+    vpn_row(card, "Tunnel IP", (vpn_address && vpn_address[0]) ? vpn_address : "-", 252);
+
+    snprintf(buf, sizeof(buf), "%ld", (long)vpn_mtu);
+    vpn_row(card, "MTU", buf, 316);
+
+    lv_obj_t *toggle = lv_button_create(s_content);
+    lv_obj_set_size(toggle, 330, 80);
+    lv_obj_set_pos(toggle, 0, 440);
+    lv_obj_set_style_bg_color(toggle, vpn_enabled ? lv_color_hex(0x7f1d1d) : lv_color_hex(0x166534), 0);
+    lv_obj_set_style_radius(toggle, 16, 0);
+    lv_obj_add_event_cb(toggle, vpn_toggle_cb, LV_EVENT_CLICKED, NULL);
+    lv_obj_t *tl = lv_label_create(toggle);
+    lv_label_set_text(tl, vpn_enabled ? "Disable VPN" : "Enable VPN");
+    lv_obj_set_style_text_font(tl, &lv_font_montserrat_24, 0);
+    lv_obj_set_style_text_color(tl, lv_color_white(), 0);
+    lv_obj_center(tl);
+
+    lv_obj_t *imp = lv_button_create(s_content);
+    lv_obj_set_size(imp, 330, 80);
+    lv_obj_set_pos(imp, 350, 440);
+    lv_obj_set_style_bg_color(imp, lv_color_hex(0x0f3460), 0);
+    lv_obj_set_style_radius(imp, 16, 0);
+    lv_obj_add_event_cb(imp, vpn_import_sd_cb, LV_EVENT_CLICKED, NULL);
+    lv_obj_t *il = lv_label_create(imp);
+    lv_label_set_text(il, "Import from SD");
+    lv_obj_set_style_text_font(il, &lv_font_montserrat_24, 0);
+    lv_obj_set_style_text_color(il, lv_color_white(), 0);
+    lv_obj_center(il);
+
+    s_vpn_err = mk_label(s_content, "", &lv_font_montserrat_20, lv_color_hex(0xff5252), 0, 540);
+    lv_obj_set_width(s_vpn_err, 680);
+    lv_obj_set_style_text_align(s_vpn_err, LV_TEXT_ALIGN_CENTER, 0);
+
+    lv_obj_t *note = mk_label(s_content,
+        "Put a WireGuard config at /sdcard/wg.conf\n"
+        "and tap Import from SD.\n"
+        "The VPN restarts after import.", &lv_font_montserrat_20,
+        lv_color_hex(0x8a93a6), 0, 610);
+    lv_obj_set_width(note, 680);
+    lv_obj_set_style_text_align(note, LV_TEXT_ALIGN_CENTER, 0);
+}
+
 static void page_refresh(ui_page_t page)
 {
     lv_obj_clean(s_content);
@@ -1368,6 +1485,8 @@ static void page_refresh(ui_page_t page)
             build_mappings();
         } else if (page == PAGE_FIREWALL) {
             build_firewall();
+        } else if (page == PAGE_VPN) {
+            build_vpn();
         } else {
             build_placeholder(page);
         }
