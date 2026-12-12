@@ -10,6 +10,7 @@
 
 #if CONFIG_IDF_TARGET_ESP32P4
 
+#include <errno.h>
 #include <fcntl.h>
 #include <string.h>
 #include <sys/ioctl.h>
@@ -42,6 +43,7 @@ typedef struct {
 } qr_buf_t;
 
 static int s_fd = -1;
+static bool s_video_inited;
 static int s_w, s_h, s_stride;
 static qr_buf_t s_bufs[QR_BUFS];
 static uint16_t *s_preview;
@@ -90,34 +92,51 @@ static bool qr_camera_init(void)
         .csi = &csi,
     };
 
-    esp_err_t err = esp_video_init(&cfg);
-    if (err != ESP_OK && err != ESP_ERR_INVALID_STATE) {
-        ESP_LOGE(TAG, "esp_video_init failed: %s", esp_err_to_name(err));
-        return false;
+    if (!s_video_inited) {
+        esp_err_t err = esp_video_init(&cfg);
+        if (err != ESP_OK && err != ESP_ERR_INVALID_STATE) {
+            ESP_LOGE(TAG, "esp_video_init failed: %s", esp_err_to_name(err));
+            return false;
+        }
+        s_video_inited = true;
+        ESP_LOGI(TAG, "esp_video_init ok (default IPA / auto AWB+AGC)");
     }
 
     int fd = open(ESP_VIDEO_MIPI_CSI_DEVICE_NAME, O_RDONLY);
     if (fd < 0) {
-        ESP_LOGE(TAG, "open video failed");
+        ESP_LOGE(TAG, "open %s failed errno=%d", ESP_VIDEO_MIPI_CSI_DEVICE_NAME, errno);
         return false;
     }
 
+    struct v4l2_format cur;
+    memset(&cur, 0, sizeof(cur));
+    cur.type = V4L2_BUF_TYPE_VIDEO_CAPTURE;
+    if (ioctl(fd, VIDIOC_G_FMT, &cur) != 0) {
+        ESP_LOGE(TAG, "VIDIOC_G_FMT failed errno=%d", errno);
+        close(fd);
+        return false;
+    }
+    ESP_LOGI(TAG, "default format %ux%u pixfmt=0x%08x bpl=%u",
+             cur.fmt.pix.width, cur.fmt.pix.height,
+             cur.fmt.pix.pixelformat, cur.fmt.pix.bytesperline);
+
+    /* Match the M5Stack demo: keep the sensor's default resolution and only
+     * request RGB565.  Reusing the G_FMT structure with a non-zero bytesperline
+     * makes some ISP drivers return EINVAL for S_FMT. */
     struct v4l2_format fmt;
     memset(&fmt, 0, sizeof(fmt));
     fmt.type = V4L2_BUF_TYPE_VIDEO_CAPTURE;
-    if (ioctl(fd, VIDIOC_G_FMT, &fmt) != 0) {
-        close(fd);
-        return false;
-    }
-
-    fmt.fmt.pix.width = QR_CAM_W;
-    fmt.fmt.pix.height = QR_CAM_H;
+    fmt.fmt.pix.width = cur.fmt.pix.width;
+    fmt.fmt.pix.height = cur.fmt.pix.height;
     fmt.fmt.pix.pixelformat = V4L2_PIX_FMT_RGB565;
     if (ioctl(fd, VIDIOC_S_FMT, &fmt) != 0) {
+        ESP_LOGE(TAG, "VIDIOC_S_FMT RGB565 %ux%u failed errno=%d",
+                 fmt.fmt.pix.width, fmt.fmt.pix.height, errno);
         close(fd);
         return false;
     }
     if (ioctl(fd, VIDIOC_G_FMT, &fmt) != 0) {
+        ESP_LOGE(TAG, "VIDIOC_G_FMT(2) failed errno=%d", errno);
         close(fd);
         return false;
     }
@@ -125,7 +144,7 @@ static bool qr_camera_init(void)
     s_w = fmt.fmt.pix.width;
     s_h = fmt.fmt.pix.height;
     s_stride = fmt.fmt.pix.bytesperline ? (int)(fmt.fmt.pix.bytesperline / 2) : s_w;
-    ESP_LOGI(TAG, "camera %dx%d stride=%d", s_w, s_h, s_stride);
+    ESP_LOGI(TAG, "camera %dx%d stride=%d pixfmt=0x%08x", s_w, s_h, s_stride, fmt.fmt.pix.pixelformat);
 
     struct v4l2_requestbuffers req;
     memset(&req, 0, sizeof(req));
@@ -133,6 +152,7 @@ static bool qr_camera_init(void)
     req.type = V4L2_BUF_TYPE_VIDEO_CAPTURE;
     req.memory = V4L2_MEMORY_MMAP;
     if (ioctl(fd, VIDIOC_REQBUFS, &req) != 0) {
+        ESP_LOGE(TAG, "VIDIOC_REQBUFS failed errno=%d", errno);
         close(fd);
         return false;
     }
@@ -144,16 +164,19 @@ static bool qr_camera_init(void)
         buf.memory = V4L2_MEMORY_MMAP;
         buf.index = i;
         if (ioctl(fd, VIDIOC_QUERYBUF, &buf) != 0) {
+            ESP_LOGE(TAG, "VIDIOC_QUERYBUF failed errno=%d", errno);
             close(fd);
             return false;
         }
         s_bufs[i].length = buf.length;
         s_bufs[i].start = mmap(NULL, buf.length, PROT_READ | PROT_WRITE, MAP_SHARED, fd, buf.m.offset);
         if (s_bufs[i].start == (void *)-1) {
+            ESP_LOGE(TAG, "mmap failed errno=%d", errno);
             close(fd);
             return false;
         }
         if (ioctl(fd, VIDIOC_QBUF, &buf) != 0) {
+            ESP_LOGE(TAG, "VIDIOC_QBUF failed errno=%d", errno);
             close(fd);
             return false;
         }
@@ -161,6 +184,7 @@ static bool qr_camera_init(void)
 
     int type = V4L2_BUF_TYPE_VIDEO_CAPTURE;
     if (ioctl(fd, VIDIOC_STREAMON, &type) != 0) {
+        ESP_LOGE(TAG, "VIDIOC_STREAMON failed errno=%d", errno);
         close(fd);
         return false;
     }
@@ -247,13 +271,15 @@ static void qr_task(void *arg)
 
         const uint8_t *frame = s_bufs[buf.index].start;
 
-        if (s_preview != NULL && s_w >= TAB5_QR_PREVIEW_W && s_h >= TAB5_QR_PREVIEW_H) {
+        if (s_preview != NULL && s_w > 0 && s_h > 0) {
             const uint16_t *src = (const uint16_t *)frame;
             for (int y = 0; y < TAB5_QR_PREVIEW_H; y++) {
-                const uint16_t *row = src + (size_t)(y * 2) * s_stride;
+                int sy = (int)((int64_t)y * s_h / TAB5_QR_PREVIEW_H);
+                const uint16_t *row = src + (size_t)sy * s_stride;
                 uint16_t *dst = s_preview + (size_t)y * TAB5_QR_PREVIEW_W;
                 for (int x = 0; x < TAB5_QR_PREVIEW_W; x++) {
-                    dst[x] = row[x * 2];
+                    int sx = (int)((int64_t)x * s_w / TAB5_QR_PREVIEW_W);
+                    dst[x] = row[sx];
                 }
             }
             bsp_display_lock(0);
@@ -298,7 +324,7 @@ void tab5_qr_start(lv_obj_t *canvas, lv_obj_t *status)
     bsp_display_unlock();
 
     s_run = true;
-    if (xTaskCreate(qr_task, "tab5_qr", 8192, NULL, 5, &s_task) != pdPASS) {
+    if (xTaskCreate(qr_task, "tab5_qr", 24576, NULL, 5, &s_task) != pdPASS) {
         s_task = NULL;
         s_run = false;
         bsp_display_lock(0);
