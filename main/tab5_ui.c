@@ -48,7 +48,8 @@ static lv_obj_t *s_icon;
 static lv_obj_t *v_ap_ssid, *v_ap_ip, *v_web, *v_clients, *v_uplink;
 static lv_obj_t *v_sta_ip, *v_vpn, *v_bytes, *v_uptime;
 static lv_obj_t *v_vpn_nav;
-static lv_obj_t *s_ant_dot, *s_ant_arc[3], *s_ant_slash;
+static lv_obj_t *s_ant_clip, *s_ant_layer, *s_ant_slash;
+static int s_ant_h[4];
 static lv_obj_t *v_vpn_nav_btn;
 
 static void config_reboot_cb(lv_event_t *e);
@@ -412,43 +413,83 @@ static lv_obj_t *mk_field(lv_obj_t *parent, const char *label, const char *initi
 
 static void antenna_init(lv_obj_t *parent)
 {
-    lv_obj_t *cont = lv_obj_create(parent);
-    lv_obj_set_size(cont, 70, 70);
-    lv_obj_set_pos(cont, 0, 0);
-    lv_obj_set_style_bg_opa(cont, LV_OPA_TRANSP, 0);
-    lv_obj_set_style_border_width(cont, 0, 0);
-    lv_obj_set_style_pad_all(cont, 0, 0);
-    lv_obj_clear_flag(cont, LV_OBJ_FLAG_SCROLLABLE);
-    lv_obj_clear_flag(cont, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_t *root = lv_obj_create(parent);
+    lv_obj_set_size(root, 70, 70);
+    lv_obj_set_pos(root, 0, 0);
+    lv_obj_set_style_bg_opa(root, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_border_width(root, 0, 0);
+    lv_obj_set_style_pad_all(root, 0, 0);
+    lv_obj_clear_flag(root, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_clear_flag(root, LV_OBJ_FLAG_CLICKABLE);
 
-    const int cx = 35, cy = 46;
-    for (int i = 0; i < 3; i++) {
-        int r = 9 + i * 7;              /* 9, 16, 23 */
-        lv_obj_t *arc = lv_arc_create(cont);
-        lv_obj_set_size(arc, r * 2, r * 2);
-        lv_obj_set_pos(arc, cx - r, cy - r);
-        lv_arc_set_bg_angles(arc, 225, 315);
-        lv_obj_set_style_arc_width(arc, 5, LV_PART_MAIN);
-        lv_obj_set_style_arc_rounded(arc, true, LV_PART_MAIN);
-        lv_obj_set_style_arc_color(arc, lv_color_white(), LV_PART_MAIN);
-        lv_obj_set_style_arc_opa(arc, LV_OPA_0, LV_PART_INDICATOR);
-        lv_obj_set_style_bg_opa(arc, LV_OPA_TRANSP, 0);
-        lv_obj_set_style_opa(arc, LV_OPA_TRANSP, LV_PART_KNOB);
-        lv_obj_clear_flag(arc, LV_OBJ_FLAG_CLICKABLE);
-        s_ant_arc[i] = arc;
+    const lv_font_t *font = &lv_font_montserrat_32;
+
+    /* Split the glyph box into dot / three arcs so the blue fill can stop
+     * exactly between them.  Uses the real glyph metrics, so the icon keeps
+     * the stock symbol unchanged and just gets tinted from the bottom. */
+    lv_font_glyph_dsc_t g;
+    /* LV_SYMBOL_WIFI is a UTF-8 string; decode its first codepoint. */
+    const unsigned char *sym_str = (const unsigned char *)LV_SYMBOL_WIFI;
+    uint32_t sym = sym_str[0];
+    if ((sym & 0xE0) == 0xC0) {
+        sym = ((sym & 0x1F) << 6) | (sym_str[1] & 0x3F);
+    } else if ((sym & 0xF0) == 0xE0) {
+        sym = ((sym & 0x0F) << 12) | ((sym_str[1] & 0x3F) << 6) | (sym_str[2] & 0x3F);
+    } else if ((sym & 0xF8) == 0xF0) {
+        sym = ((sym & 0x07) << 18) | ((sym_str[1] & 0x3F) << 12) |
+              ((sym_str[2] & 0x3F) << 6) | (sym_str[3] & 0x3F);
+    }
+    if (lv_font_get_glyph_dsc(font, &g, sym, 0)) {
+        int line_h = lv_font_get_line_height(font);
+        int top = (70 - line_h) / 2 + (line_h - (int)font->base_line) - g.box_h - g.ofs_y;
+        int bottom = top + g.box_h;
+        static const float frac[4] = {0.20f, 0.45f, 0.70f, 1.00f};
+        for (int i = 0; i < 4; i++) {
+            int band_top = bottom - (int)((float)g.box_h * frac[i]);
+            if (band_top < 0) band_top = 0;
+            s_ant_h[i] = 70 - band_top;
+        }
+    } else {
+        s_ant_h[0] = 18;
+        s_ant_h[1] = 30;
+        s_ant_h[2] = 42;
+        s_ant_h[3] = 70;
     }
 
-    s_ant_dot = lv_obj_create(cont);
-    lv_obj_set_size(s_ant_dot, 9, 9);
-    lv_obj_set_pos(s_ant_dot, cx - 4, cy - 4);
-    lv_obj_set_style_radius(s_ant_dot, LV_RADIUS_CIRCLE, 0);
-    lv_obj_set_style_bg_color(s_ant_dot, lv_color_white(), 0);
-    lv_obj_set_style_bg_opa(s_ant_dot, LV_OPA_COVER, 0);
-    lv_obj_set_style_border_width(s_ant_dot, 0, 0);
-    lv_obj_clear_flag(s_ant_dot, LV_OBJ_FLAG_CLICKABLE);
+    /* White copy of the stock symbol, centered exactly as before. */
+    lv_obj_t *white = lv_label_create(root);
+    lv_label_set_text(white, LV_SYMBOL_WIFI);
+    lv_obj_set_style_text_font(white, font, 0);
+    lv_obj_set_style_text_color(white, lv_color_white(), 0);
+    lv_obj_center(white);
+
+    /* Bottom-up blue tint: a clipping window over a second, aligned copy. */
+    s_ant_clip = lv_obj_create(root);
+    lv_obj_set_size(s_ant_clip, 70, s_ant_h[3]);
+    lv_obj_set_pos(s_ant_clip, 0, 70 - s_ant_h[3]);
+    lv_obj_set_style_bg_opa(s_ant_clip, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_border_width(s_ant_clip, 0, 0);
+    lv_obj_set_style_pad_all(s_ant_clip, 0, 0);
+    lv_obj_clear_flag(s_ant_clip, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_clear_flag(s_ant_clip, LV_OBJ_FLAG_CLICKABLE);
+
+    s_ant_layer = lv_obj_create(s_ant_clip);
+    lv_obj_set_size(s_ant_layer, 70, 70);
+    lv_obj_set_pos(s_ant_layer, 0, -(70 - s_ant_h[3]));
+    lv_obj_set_style_bg_opa(s_ant_layer, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_border_width(s_ant_layer, 0, 0);
+    lv_obj_set_style_pad_all(s_ant_layer, 0, 0);
+    lv_obj_clear_flag(s_ant_layer, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_clear_flag(s_ant_layer, LV_OBJ_FLAG_CLICKABLE);
+
+    lv_obj_t *blue = lv_label_create(s_ant_layer);
+    lv_label_set_text(blue, LV_SYMBOL_WIFI);
+    lv_obj_set_style_text_font(blue, font, 0);
+    lv_obj_set_style_text_color(blue, lv_color_hex(0x00d9ff), 0);
+    lv_obj_center(blue);
 
     static lv_point_precise_t slash_pts[2] = {{13, 11}, {57, 61}};
-    s_ant_slash = lv_line_create(cont);
+    s_ant_slash = lv_line_create(root);
     lv_line_set_points(s_ant_slash, slash_pts, 2);
     lv_obj_set_style_line_width(s_ant_slash, 5, 0);
     lv_obj_set_style_line_color(s_ant_slash, lv_color_hex(0xff5252), 0);
@@ -460,17 +501,19 @@ static void antenna_init(lv_obj_t *parent)
  * 0 = dot only, 1..3 = dot plus that many arcs. */
 static void antenna_update(int level)
 {
-    if (s_ant_dot == NULL) {
+    if (s_ant_clip == NULL) {
         return;
     }
-    lv_color_t on = lv_color_hex(0x00d9ff);
-    lv_color_t off = lv_color_white();
-
-    for (int i = 0; i < 3; i++) {
-        bool lit = level > i;
-        lv_obj_set_style_arc_color(s_ant_arc[i], lit ? on : off, LV_PART_MAIN);
+    if (level < 0) {
+        lv_obj_add_flag(s_ant_clip, LV_OBJ_FLAG_HIDDEN);
+    } else {
+        if (level > 3) level = 3;
+        int h = s_ant_h[level];
+        lv_obj_clear_flag(s_ant_clip, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_set_size(s_ant_clip, 70, h);
+        lv_obj_set_pos(s_ant_clip, 0, 70 - h);
+        lv_obj_set_pos(s_ant_layer, 0, -(70 - h));
     }
-    lv_obj_set_style_bg_color(s_ant_dot, level >= 0 ? on : off, 0);
 
     if (level == -2) {
         lv_obj_clear_flag(s_ant_slash, LV_OBJ_FLAG_HIDDEN);
