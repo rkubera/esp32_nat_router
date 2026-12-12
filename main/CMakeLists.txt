@@ -13,7 +13,7 @@ endif()
 list(APPEND main_priv_requires espressif__mdns)
 
 if(IDF_TARGET STREQUAL "esp32p4")
-    list(APPEND main_priv_requires tab5_bsp esp_lvgl_port esp_video quirc)
+    list(APPEND main_priv_requires tab5_bsp esp_lvgl_port esp_video quirc esp_driver_ppa zxing)
 endif()
 
 idf_component_register(SRCS "esp32_nat_router.c"
@@ -25,6 +25,7 @@ idf_component_register(SRCS "esp32_nat_router.c"
                             "tab5_power.c"
                             "tab5_ui.c"
                             "tab5_qr.c"
+                            "tab5_zxing.cpp"
                     INCLUDE_DIRS "."
                     PRIV_REQUIRES ${main_priv_requires})
 target_compile_options(__idf_main PRIVATE -O2)

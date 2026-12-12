@@ -1454,6 +1454,67 @@ static void vpn_row(lv_obj_t *card, const char *label, const char *value, int y)
     lv_obj_set_width(v, 400);
 }
 
+static esp_err_t vpn_clear_tcpip(void *arg)
+{
+    (void)arg;
+    vpn_disconnect();
+    return ESP_OK;
+}
+
+/* Wipe the stored WireGuard settings without a reboot. */
+static void vpn_delete_task(void *arg)
+{
+    (void)arg;
+    vpn_enabled = 0;
+    set_config_param_int("vpn_enabled", 0);
+    set_config_param_str("vpn_privkey", "");
+    set_config_param_str("vpn_pubkey", "");
+    set_config_param_str("vpn_psk", "");
+    set_config_param_str("vpn_endpoint", "");
+    set_config_param_str("vpn_ip", "");
+    set_config_param_str("vpn_mask", "255.255.255.255");
+    set_config_param_str("vpn_dns", "");
+
+    if (vpn_connected || vpn_is_connected()) {
+        esp_netif_tcpip_exec(vpn_clear_tcpip, NULL);
+    }
+
+    /* Refresh the in-RAM copies the UI reads. */
+    vpn_private_key = strdup("");
+    vpn_public_key = strdup("");
+    vpn_preshared_key = strdup("");
+    vpn_endpoint = strdup("");
+    vpn_address = strdup("");
+    vpn_netmask = strdup("255.255.255.255");
+    vpn_dns = strdup("");
+
+    bsp_display_lock(0);
+    if (s_page == PAGE_VPN) {
+        page_refresh(PAGE_VPN);
+    }
+    bsp_display_unlock();
+    vTaskDelete(NULL);
+}
+
+static bool s_vpn_del_armed;
+static lv_obj_t *s_vpn_del_btn;
+static lv_obj_t *s_vpn_del_lbl;
+
+static void vpn_delete_cb(lv_event_t *e)
+{
+    (void)e;
+    if (!s_vpn_del_armed) {
+        s_vpn_del_armed = true;
+        if (s_vpn_del_lbl) lv_label_set_text(s_vpn_del_lbl, "Tap again to delete");
+        if (s_vpn_del_btn) lv_obj_set_style_bg_color(s_vpn_del_btn, lv_color_hex(0x991b1b), 0);
+        return;
+    }
+    if (s_vpn_err) lv_label_set_text(s_vpn_err, "");
+    if (xTaskCreate(vpn_delete_task, "vpn_delete", 4096, NULL, 5, NULL) != pdPASS) {
+        if (s_vpn_err) lv_label_set_text(s_vpn_err, "Failed to delete configuration");
+    }
+}
+
 static void vpn_manual_open_cb(lv_event_t *e)
 {
     (void)e;
@@ -1537,7 +1598,20 @@ static void build_vpn(void)
     lv_obj_set_style_text_color(scl, lv_color_white(), 0);
     lv_obj_center(scl);
 
-    s_vpn_err = mk_label(s_content, "", &lv_font_montserrat_20, lv_color_hex(0xff5252), 0, 640);
+    s_vpn_del_armed = false;
+    s_vpn_del_btn = lv_button_create(s_content);
+    lv_obj_set_size(s_vpn_del_btn, 680, 80);
+    lv_obj_set_pos(s_vpn_del_btn, 0, 640);
+    lv_obj_set_style_bg_color(s_vpn_del_btn, lv_color_hex(0x4b1d1d), 0);
+    lv_obj_set_style_radius(s_vpn_del_btn, 16, 0);
+    lv_obj_add_event_cb(s_vpn_del_btn, vpn_delete_cb, LV_EVENT_CLICKED, NULL);
+    s_vpn_del_lbl = lv_label_create(s_vpn_del_btn);
+    lv_label_set_text(s_vpn_del_lbl, "Delete configuration");
+    lv_obj_set_style_text_font(s_vpn_del_lbl, &lv_font_montserrat_24, 0);
+    lv_obj_set_style_text_color(s_vpn_del_lbl, lv_color_hex(0xff8a80), 0);
+    lv_obj_center(s_vpn_del_lbl);
+
+    s_vpn_err = mk_label(s_content, "", &lv_font_montserrat_20, lv_color_hex(0xff5252), 0, 744);
     lv_obj_set_width(s_vpn_err, 680);
     lv_obj_set_style_text_align(s_vpn_err, LV_TEXT_ALIGN_CENTER, 0);
 
@@ -1549,7 +1623,7 @@ static void build_vpn(void)
         "Put a WireGuard config at /sdcard/wg.conf\n"
         "and tap Import from SD.\n"
         "The VPN restarts after import.", &lv_font_montserrat_20,
-        lv_color_hex(0x8a93a6), 0, 710);
+        lv_color_hex(0x8a93a6), 0, 812);
     lv_obj_set_width(note, 680);
     lv_obj_set_style_text_align(note, LV_TEXT_ALIGN_CENTER, 0);
 }
@@ -1692,7 +1766,18 @@ static void build_vpn_qr(void)
     lv_obj_set_style_border_width(s_qr_canvas, 2, 0);
     lv_obj_set_style_border_color(s_qr_canvas, lv_color_hex(0x00d9ff), 0);
 
-    s_qr_status = mk_label(s_content, "Starting camera...", &lv_font_montserrat_24,
+    /* Scan region guide: the decoder also tries this centered 640x640 crop. */
+    lv_obj_t *box = lv_obj_create(s_content);
+    lv_obj_set_size(box, 320, 320);
+    lv_obj_set_pos(box, 200, 180);
+    lv_obj_set_style_bg_opa(box, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_border_width(box, 3, 0);
+    lv_obj_set_style_border_color(box, lv_color_hex(0x00d9ff), 0);
+    lv_obj_set_style_radius(box, 12, 0);
+    lv_obj_clear_flag(box, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_clear_flag(box, LV_OBJ_FLAG_CLICKABLE);
+
+    s_qr_status = mk_label(s_content, "Align the QR inside the box...", &lv_font_montserrat_24,
                            lv_color_white(), 40, 690);
     lv_obj_set_width(s_qr_status, 640);
     lv_obj_set_style_text_align(s_qr_status, LV_TEXT_ALIGN_CENTER, 0);

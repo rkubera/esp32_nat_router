@@ -20,6 +20,7 @@
 
 #include "bsp/m5stack_tab5.h"
 #include "esp_heap_caps.h"
+#include "driver/ppa.h"
 #include "esp_lvgl_port.h"
 #include "esp_log.h"
 #include "esp_system.h"
@@ -29,7 +30,10 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "quirc.h"
+#include "esp_codec_dev.h"
+#include <math.h>
 #include "vpn_config.h"
+#include "tab5_zxing.h"
 
 static const char *TAG = "tab5_qr";
 
@@ -53,14 +57,22 @@ static uint16_t *s_preview;
 static struct quirc *s_quirc;
 static volatile bool s_run;
 static TaskHandle_t s_task;
+static TaskHandle_t s_decode_task;
+static ppa_client_handle_t s_ppa;
+static bool s_ppa_inited;
+static uint8_t *s_decode_buf;
+static uint8_t *s_zx_buf;
+static uint8_t *s_zx_full;
+static volatile bool s_decode_pending;
 static lv_obj_t *s_canvas;
 static lv_obj_t *s_status;
+static esp_codec_dev_handle_t s_spk;
 
 uint16_t *tab5_qr_preview_buffer(void)
 {
     if (s_preview == NULL) {
-        s_preview = heap_caps_malloc(TAB5_QR_PREVIEW_W * TAB5_QR_PREVIEW_H * 2,
-                                     MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        s_preview = heap_caps_aligned_alloc(64, TAB5_QR_PREVIEW_W * TAB5_QR_PREVIEW_H * 2,
+                                            MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     }
     return s_preview;
 }
@@ -72,6 +84,50 @@ static void qr_status(const char *text)
         lv_label_set_text(s_status, text);
     }
     bsp_display_unlock();
+}
+
+static void beep_init(void)
+{
+    if (s_spk != NULL) {
+        return;
+    }
+    s_spk = bsp_audio_codec_speaker_init();
+    if (s_spk == NULL) {
+        ESP_LOGW(TAG, "speaker init failed");
+        return;
+    }
+    esp_codec_dev_sample_info_t fs = {
+        .bits_per_sample = 16,
+        .channel = 2,
+        .sample_rate = 16000,
+        .channel_mask = 0,
+    };
+    if (esp_codec_dev_open(s_spk, &fs) != ESP_OK) {
+        ESP_LOGW(TAG, "speaker open failed");
+        s_spk = NULL;
+        return;
+    }
+    esp_codec_dev_set_out_vol(s_spk, 70);
+}
+
+static void beep_play(int ms, int freq)
+{
+    if (s_spk == NULL) {
+        return;
+    }
+    int samples = 16000 * ms / 1000;
+    int16_t *buf = heap_caps_malloc(samples * 2 * sizeof(int16_t),
+                                    MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (buf == NULL) {
+        return;
+    }
+    for (int i = 0; i < samples; i++) {
+        int16_t v = (int16_t)(sinf(2.0f * 3.1415926f * freq * i / 16000.0f) * 9000.0f);
+        buf[i * 2] = v;
+        buf[i * 2 + 1] = v;
+    }
+    esp_codec_dev_write(s_spk, buf, samples * 2 * sizeof(int16_t));
+    free(buf);
 }
 
 static bool qr_camera_init(void)
@@ -149,6 +205,21 @@ static bool qr_camera_init(void)
     s_stride = fmt.fmt.pix.bytesperline ? (int)(fmt.fmt.pix.bytesperline / 2) : s_w;
     ESP_LOGI(TAG, "camera %dx%d stride=%d pixfmt=0x%08x", s_w, s_h, s_stride, fmt.fmt.pix.pixelformat);
 
+    if (s_decode_buf == NULL) {
+        s_decode_buf = heap_caps_aligned_alloc(64, (size_t)s_stride * s_h * 2,
+                                               MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        ESP_LOGI(TAG, "decode buffer %p (%u bytes)", s_decode_buf,
+                 (unsigned)((size_t)s_stride * s_h * 2));
+    }
+    if (s_zx_buf == NULL) {
+        s_zx_buf = heap_caps_aligned_alloc(64, 640 * 360, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        ESP_LOGI(TAG, "zxing buffer %p", s_zx_buf);
+    }
+    if (s_zx_full == NULL) {
+        s_zx_full = heap_caps_aligned_alloc(64, (size_t)s_w * s_h, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        ESP_LOGI(TAG, "zxing full buffer %p", s_zx_full);
+    }
+
     struct v4l2_requestbuffers req;
     memset(&req, 0, sizeof(req));
     req.count = QR_BUFS;
@@ -196,7 +267,8 @@ static bool qr_camera_init(void)
     return true;
 }
 
-static bool qr_decode_pass(const uint8_t *frame, bool mirror, char *out, size_t out_len)
+static bool qr_decode_pass(const uint8_t *frame, int x0, int y0, int w, int h,
+                           bool mirror, bool green, char *out, size_t out_len)
 {
     int qw = 0, qh = 0;
     uint8_t *img = quirc_begin(s_quirc, &qw, &qh);
@@ -205,26 +277,37 @@ static bool qr_decode_pass(const uint8_t *frame, bool mirror, char *out, size_t 
     }
 
     const uint16_t *p = (const uint16_t *)frame;
-    for (int y = 0; y < qh; y++) {
-        const uint16_t *src = p + (size_t)y * s_stride;
+    for (int y = 0; y < h; y++) {
+        const uint16_t *src = p + (size_t)(y0 + y) * s_stride + x0;
         uint8_t *dst = img + (size_t)y * qw;
-        for (int x = 0; x < qw; x++) {
-            int sx = mirror ? (qw - 1 - x) : x;
+        for (int x = 0; x < w; x++) {
+            int sx = mirror ? (w - 1 - x) : x;
             uint16_t v = src[sx];
-            uint32_t r = ((v >> 11) & 0x1F) << 3;
-            uint32_t g = ((v >> 5) & 0x3F) << 2;
-            uint32_t b = (v & 0x1F) << 3;
-            dst[x] = (uint8_t)((r * 77 + g * 150 + b * 29) >> 8);
+            if (green) {
+                dst[x] = (uint8_t)(((v >> 5) & 0x3F) << 2);
+            } else {
+                uint32_t r = ((v >> 11) & 0x1F) << 3;
+                uint32_t g = ((v >> 5) & 0x3F) << 2;
+                uint32_t b = (v & 0x1F) << 3;
+                dst[x] = (uint8_t)((r * 77 + g * 150 + b * 29) >> 8);
+            }
         }
     }
 
     quirc_end(s_quirc);
     int n = quirc_count(s_quirc);
+    if (n > 0) {
+        ESP_LOGI(TAG, "decoder: %d candidate(s) in %dx%d at %d,%d", n, w, h, x0, y0);
+    }
     for (int i = 0; i < n; i++) {
         struct quirc_code code;
         struct quirc_data data;
         quirc_extract(s_quirc, i, &code);
         quirc_decode_error_t err = quirc_decode(&code, &data);
+        if (err != QUIRC_SUCCESS) {
+            quirc_flip(&code);
+            err = quirc_decode(&code, &data);
+        }
         if (err == QUIRC_SUCCESS) {
             size_t len = data.payload_len;
             if (len >= out_len) {
@@ -232,8 +315,10 @@ static bool qr_decode_pass(const uint8_t *frame, bool mirror, char *out, size_t 
             }
             memcpy(out, data.payload, len);
             out[len] = '\0';
+            ESP_LOGI(TAG, "QR decoded: %u bytes", (unsigned)len);
             return true;
         }
+        ESP_LOGW(TAG, "candidate %d decode failed: %s", i, quirc_strerror(err));
     }
     return false;
 }
@@ -246,16 +331,173 @@ static bool qr_decode_frame(const uint8_t *frame, char *out, size_t out_len)
             return false;
         }
     }
-    if (quirc_resize(s_quirc, s_w, s_h) != 0) {
-        return false;
+
+    /* The UI asks the user to put the code in the center box, so try the
+     * centered 640x640 crop first. */
+    if (s_w >= 640 && s_h >= 640) {
+        int x0 = (s_w - 640) / 2;
+        int y0 = (s_h - 640) / 2;
+        if (quirc_resize(s_quirc, 640, 640) == 0) {
+            if (qr_decode_pass(frame, x0, y0, 640, 640, false, false, out, out_len) ||
+                qr_decode_pass(frame, x0, y0, 640, 640, true, false, out, out_len) ||
+                qr_decode_pass(frame, x0, y0, 640, 640, false, true, out, out_len) ||
+                qr_decode_pass(frame, x0, y0, 640, 640, true, true, out, out_len)) {
+                return true;
+            }
+        }
     }
 
-    if (qr_decode_pass(frame, false, out, out_len)) {
-        return true;
+    /* Fall back to the full frame. */
+    if (quirc_resize(s_quirc, s_w, s_h) == 0) {
+        if (qr_decode_pass(frame, 0, 0, s_w, s_h, false, false, out, out_len) ||
+            qr_decode_pass(frame, 0, 0, s_w, s_h, true, false, out, out_len) ||
+            qr_decode_pass(frame, 0, 0, s_w, s_h, false, true, out, out_len) ||
+            qr_decode_pass(frame, 0, 0, s_w, s_h, true, true, out, out_len)) {
+            return true;
+        }
     }
-    /* The sensor image can be mirrored on Tab5; quirc handles rotation but
-     * not mirroring, so retry with a horizontally flipped grayscale image. */
-    return qr_decode_pass(frame, true, out, out_len);
+    return false;
+}
+
+static void zxing_fill(const uint8_t *raw, bool mirror)
+{
+    if (s_zx_buf == NULL || s_w != 1280 || s_h != 720) {
+        return;
+    }
+    const uint16_t *p = (const uint16_t *)raw;
+    for (int y = 0; y < 360; y++) {
+        int sy = y * 2;
+        for (int x = 0; x < 640; x++) {
+            int sx = mirror ? (s_w - 2 - x * 2) : (x * 2);
+            uint32_t sum = 0;
+            for (int yy = 0; yy < 2; yy++) {
+                const uint16_t *row = p + (size_t)(sy + yy) * s_stride + sx;
+                for (int xx = 0; xx < 2; xx++) {
+                    uint16_t v = row[xx];
+                    uint32_t r = ((v >> 11) & 0x1F) << 3;
+                    uint32_t g = ((v >> 5) & 0x3F) << 2;
+                    uint32_t b = (v & 0x1F) << 3;
+                    sum += (r * 77 + g * 150 + b * 29) >> 8;
+                }
+            }
+            s_zx_buf[y * 640 + x] = (uint8_t)(sum / 4);
+        }
+    }
+}
+
+static bool zxing_try(const uint8_t *raw, bool mirror, char *out, size_t out_len)
+{
+    zxing_fill(raw, mirror);
+    return tab5_zxing_decode(s_zx_buf, 640, 360, out, out_len) > 0;
+}
+
+static int qr_sharpness(void)
+{
+    if (s_zx_buf == NULL) return 0;
+    uint32_t sum = 0;
+    uint32_t n = 0;
+    for (int y = 1; y < 360; y += 2) {
+        const uint8_t *r = s_zx_buf + (size_t)y * 640;
+        const uint8_t *p = s_zx_buf + (size_t)(y - 1) * 640;
+        for (int x = 1; x < 640; x += 2) {
+            sum += (uint32_t)abs((int)r[x] - (int)r[x - 1]);
+            sum += (uint32_t)abs((int)r[x] - (int)p[x]);
+            n += 2;
+        }
+    }
+    if (n == 0) return 0;
+    int avg = (int)(sum / n);
+    int score = avg * 4;
+    if (score > 100) score = 100;
+    return score;
+}
+
+static bool zxing_try_full(const uint8_t *raw, bool mirror, char *out, size_t out_len)
+{
+    if (s_zx_full == NULL || s_w <= 0 || s_h <= 0) {
+        return false;
+    }
+    const uint16_t *p = (const uint16_t *)raw;
+    uint8_t lo = 255, hi = 0;
+    for (int y = 0; y < s_h; y++) {
+        const uint16_t *row = p + (size_t)y * s_stride;
+        uint8_t *dst = s_zx_full + (size_t)y * s_w;
+        for (int x = 0; x < s_w; x++) {
+            uint16_t v = row[mirror ? (s_w - 1 - x) : x];
+            uint32_t r = ((v >> 11) & 0x1F) << 3;
+            uint32_t g = ((v >> 5) & 0x3F) << 2;
+            uint32_t b = (v & 0x1F) << 3;
+            uint8_t lum = (uint8_t)((r * 77 + g * 150 + b * 29) >> 8);
+            dst[x] = lum;
+            if (lum < lo) lo = lum;
+            if (lum > hi) hi = lum;
+        }
+    }
+    if (hi > lo + 8) {
+        int range = hi - lo;
+        size_t n = (size_t)s_w * s_h;
+        for (size_t i = 0; i < n; i++) {
+            s_zx_full[i] = (uint8_t)(((int)s_zx_full[i] - lo) * 255 / range);
+        }
+    }
+    return tab5_zxing_decode(s_zx_full, s_w, s_h, out, out_len) > 0;
+}
+
+/* Dump the exact frames that the decoder sees, as raw binary over the USB
+ * console, so they can be decoded offline on a workstation. */
+static void qr_decode_task(void *arg)
+{
+    (void)arg;
+    while (s_run) {
+        if (ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(200)) == 0) {
+            continue;
+        }
+        if (!s_run) {
+            break;
+        }
+        if (s_decode_pending && s_decode_buf != NULL) {
+            char cfg[4096];
+            ESP_LOGI(TAG, "zxing decode attempt");
+            zxing_fill(s_decode_buf, false);
+            int sharp = qr_sharpness();
+            char smsg[64];
+            snprintf(smsg, sizeof(smsg), "Sharpness %d/100 - adjust distance", sharp);
+            qr_status(smsg);
+            bool ok = zxing_try_full(s_decode_buf, false, cfg, sizeof(cfg));
+            if (!ok) {
+                ok = zxing_try_full(s_decode_buf, true, cfg, sizeof(cfg));
+            }
+            if (!ok) {
+                ok = zxing_try(s_decode_buf, false, cfg, sizeof(cfg));
+            }
+            if (!ok) {
+                ok = zxing_try(s_decode_buf, true, cfg, sizeof(cfg));
+            }
+            if (ok) {
+                size_t plen = strlen(cfg);
+                ESP_LOGI(TAG, "QR payload %u bytes", (unsigned)plen);
+                qr_status("QR read, importing...");
+                esp_err_t ierr = vpn_import_conf(cfg);
+                if (ierr == ESP_OK) {
+                    /* Long, clearly different from the short focus ticks. */
+                    beep_play(800, 2500);
+                    vTaskDelay(pdMS_TO_TICKS(900));
+                    set_config_param_int("vpn_enabled", 1);
+                    esp_restart();
+                } else {
+                    ESP_LOGE(TAG, "vpn_import_conf failed: %s", esp_err_to_name(ierr));
+                    beep_play(600, 350);
+                    qr_status("QR is not a valid WireGuard config");
+                }
+            } else {
+                ESP_LOGI(TAG, "zxing: no QR in this frame");
+            }
+            s_decode_pending = false;
+        }
+    }
+    s_decode_task = NULL;
+    s_decode_pending = false;
+    vTaskDelete(NULL);
 }
 
 static void qr_task(void *arg)
@@ -273,6 +515,7 @@ static void qr_task(void *arg)
     qr_status("Point the back camera at the WireGuard QR code");
 
     int last_decode = 0;
+    int last_focus_beep = 0;
     while (s_run) {
         struct v4l2_buffer buf;
         memset(&buf, 0, sizeof(buf));
@@ -286,24 +529,55 @@ static void qr_task(void *arg)
         const uint8_t *frame = s_bufs[buf.index].start;
 
         if (s_preview != NULL && s_w > 0 && s_h > 0) {
-            if (s_map_w != s_w || s_map_h != s_h) {
+            if (!s_ppa_inited) {
+                ppa_client_config_t pc = {
+                    .oper_type = PPA_OPERATION_SRM,
+                    .max_pending_trans_num = 1,
+                };
+                if (ppa_register_client(&pc, &s_ppa) == ESP_OK) {
+                    s_ppa_inited = true;
+                }
+            }
+
+            if (s_ppa_inited) {
+                ppa_srm_oper_config_t pc = { 0 };
+                pc.in.buffer = (void *)frame;
+                pc.in.pic_w = s_w;
+                pc.in.pic_h = s_h;
+                pc.in.block_w = s_w;
+                pc.in.block_h = s_h;
+                pc.in.srm_cm = PPA_SRM_COLOR_MODE_RGB565;
+                pc.out.buffer = s_preview;
+                pc.out.buffer_size = TAB5_QR_PREVIEW_W * TAB5_QR_PREVIEW_H * 2;
+                pc.out.pic_w = TAB5_QR_PREVIEW_W;
+                pc.out.pic_h = TAB5_QR_PREVIEW_H;
+                pc.out.srm_cm = PPA_SRM_COLOR_MODE_RGB565;
+                pc.rotation_angle = PPA_SRM_ROTATION_ANGLE_270;
+                pc.scale_x = 0.5f;
+                pc.scale_y = 0.5f;
+                pc.mode = PPA_TRANS_MODE_BLOCKING;
+                if (ppa_do_scale_rotate_mirror(s_ppa, &pc) != ESP_OK) {
+                    /* fall back to the CPU path below */
+                    for (int dy = 0; dy < TAB5_QR_PREVIEW_H; dy++) {
+                        int sx = (int)((int64_t)dy * s_w / TAB5_QR_PREVIEW_H);
+                        uint16_t *dst = s_preview + (size_t)dy * TAB5_QR_PREVIEW_W;
+                        for (int dx = 0; dx < TAB5_QR_PREVIEW_W; dx++) {
+                            int sy = (int)((int64_t)(TAB5_QR_PREVIEW_W - 1 - dx) * s_h / TAB5_QR_PREVIEW_W);
+                            dst[dx] = ((const uint16_t *)frame)[(size_t)sy * s_stride + sx];
+                        }
+                    }
+                }
+            } else {
                 for (int dy = 0; dy < TAB5_QR_PREVIEW_H; dy++) {
-                    s_sx[dy] = (int)((int64_t)dy * s_w / TAB5_QR_PREVIEW_H);
-                }
-                for (int dx = 0; dx < TAB5_QR_PREVIEW_W; dx++) {
-                    s_sy[dx] = (int)((int64_t)(TAB5_QR_PREVIEW_W - 1 - dx) * s_h / TAB5_QR_PREVIEW_W);
-                }
-                s_map_w = s_w;
-                s_map_h = s_h;
-            }
-            const uint16_t *src = (const uint16_t *)frame;
-            for (int dy = 0; dy < TAB5_QR_PREVIEW_H; dy++) {
-                int sx = s_sx[dy];
-                uint16_t *dst = s_preview + (size_t)dy * TAB5_QR_PREVIEW_W;
-                for (int dx = 0; dx < TAB5_QR_PREVIEW_W; dx++) {
-                    dst[dx] = src[(size_t)s_sy[dx] * s_stride + sx];
+                    int sx = (int)((int64_t)dy * s_w / TAB5_QR_PREVIEW_H);
+                    uint16_t *dst = s_preview + (size_t)dy * TAB5_QR_PREVIEW_W;
+                    for (int dx = 0; dx < TAB5_QR_PREVIEW_W; dx++) {
+                        int sy = (int)((int64_t)(TAB5_QR_PREVIEW_W - 1 - dx) * s_h / TAB5_QR_PREVIEW_W);
+                        dst[dx] = ((const uint16_t *)frame)[(size_t)sy * s_stride + sx];
+                    }
                 }
             }
+
             bsp_display_lock(0);
             if (s_canvas != NULL) {
                 lv_obj_invalidate(s_canvas);
@@ -311,18 +585,25 @@ static void qr_task(void *arg)
             bsp_display_unlock();
         }
 
-        int now = xTaskGetTickCount() * portTICK_PERIOD_MS;
-        if (now - last_decode > 500) {
-            last_decode = now;
-            char cfg[4096];
-            if (qr_decode_frame(frame, cfg, sizeof(cfg))) {
-                qr_status("QR found, importing...");
-                if (vpn_import_conf(cfg) == ESP_OK) {
-                    set_config_param_int("vpn_enabled", 1);
-                    esp_restart();
-                } else {
-                    qr_status("QR is not a WireGuard config");
+        /* Hand a raw frame copy to the decoder task; never block the preview. */
+        if (s_decode_buf != NULL && !s_decode_pending) {
+            int now = xTaskGetTickCount() * portTICK_PERIOD_MS;
+            if (now - last_decode > 500) {
+                last_decode = now;
+                memcpy(s_decode_buf, frame, (size_t)s_stride * s_h * 2);
+                s_decode_pending = true;
+                if (s_decode_task) {
+                    xTaskNotifyGive(s_decode_task);
                 }
+            }
+        }
+
+        int tnow = xTaskGetTickCount() * portTICK_PERIOD_MS;
+        if (tnow - last_focus_beep > 600) {
+            last_focus_beep = tnow;
+            int sharp = qr_sharpness();
+            if (sharp >= 15) {
+                beep_play(15, 500 + sharp * 8);
             }
         }
 
@@ -344,8 +625,27 @@ void tab5_qr_start(lv_obj_t *canvas, lv_obj_t *status)
     s_status = status;
     bsp_display_unlock();
 
+    beep_init();
+    beep_play(120, 1000);
+    vTaskDelay(pdMS_TO_TICKS(150));
     s_run = true;
-    if (xTaskCreate(qr_task, "tab5_qr", 24576, NULL, 5, &s_task) != pdPASS) {
+    if (s_decode_task == NULL) {
+        size_t stack = 65536;
+        BaseType_t r = pdFAIL;
+        while (stack >= 32768) {
+            r = xTaskCreatePinnedToCore(qr_decode_task, "qr_decode", stack, NULL, 4, &s_decode_task, 0);
+            if (r == pdPASS) {
+                ESP_LOGI(TAG, "decode task started, stack=%u", (unsigned)stack);
+                break;
+            }
+            stack /= 2;
+        }
+        if (r != pdPASS) {
+            ESP_LOGE(TAG, "failed to create decode task");
+            s_decode_task = NULL;
+        }
+    }
+    if (xTaskCreatePinnedToCore(qr_task, "tab5_qr", 24576, NULL, 5, &s_task, 1) != pdPASS) {
         s_task = NULL;
         s_run = false;
         bsp_display_lock(0);
@@ -358,6 +658,9 @@ void tab5_qr_start(lv_obj_t *canvas, lv_obj_t *status)
 void tab5_qr_stop(void)
 {
     s_run = false;
+    if (s_decode_task) {
+        xTaskNotifyGive(s_decode_task);
+    }
     bsp_display_lock(0);
     s_canvas = NULL;
     s_status = NULL;
