@@ -1343,10 +1343,63 @@ static void build_firewall(void)
 /* ---------- VPN ---------- */
 static lv_obj_t *s_vpn_err;
 
+static bool vpn_has_config(void)
+{
+    return vpn_private_key && vpn_private_key[0] &&
+           vpn_public_key && vpn_public_key[0] &&
+           vpn_endpoint && vpn_endpoint[0] &&
+           vpn_address && vpn_address[0];
+}
+
+static esp_err_t vpn_disable_tcpip(void *arg)
+{
+    (void)arg;
+    vpn_disconnect();
+    return ESP_OK;
+}
+
+static void vpn_disable_task(void *arg)
+{
+    (void)arg;
+    vpn_enabled = 0;
+    set_config_param_int("vpn_enabled", 0);
+
+    /* Tear down lwIP netif/portmaps on the tcpip thread, not the LVGL task. */
+    if (vpn_connected || vpn_is_connected()) {
+        esp_netif_tcpip_exec(vpn_disable_tcpip, NULL);
+    }
+
+    bsp_display_lock(0);
+    if (s_page == PAGE_VPN) {
+        page_refresh(PAGE_VPN);
+    }
+    bsp_display_unlock();
+    vTaskDelete(NULL);
+}
+
 static void vpn_toggle_cb(lv_event_t *e)
 {
     (void)e;
-    set_config_param_int("vpn_enabled", vpn_enabled ? 0 : 1);
+
+    if (vpn_enabled) {
+        /* Disable without a mandatory reboot. */
+        if (xTaskCreate(vpn_disable_task, "vpn_disable", 4096, NULL, 5, NULL) != pdPASS) {
+            vpn_enabled = 0;
+            set_config_param_int("vpn_enabled", 0);
+            page_refresh(PAGE_VPN);
+        }
+        return;
+    }
+
+    if (!vpn_has_config()) {
+        if (s_vpn_err) {
+            lv_label_set_text(s_vpn_err, "No WireGuard config. Import wg.conf from SD first.");
+        }
+        return;
+    }
+
+    vpn_enabled = 1;
+    set_config_param_int("vpn_enabled", 1);
     esp_restart();
 }
 
@@ -1446,6 +1499,10 @@ static void build_vpn(void)
     s_vpn_err = mk_label(s_content, "", &lv_font_montserrat_20, lv_color_hex(0xff5252), 0, 540);
     lv_obj_set_width(s_vpn_err, 680);
     lv_obj_set_style_text_align(s_vpn_err, LV_TEXT_ALIGN_CENTER, 0);
+
+    if (vpn_enabled && !vpn_has_config()) {
+        lv_label_set_text(s_vpn_err, "No configuration. Press Disable VPN to turn it off.");
+    }
 
     lv_obj_t *note = mk_label(s_content,
         "Put a WireGuard config at /sdcard/wg.conf\n"
