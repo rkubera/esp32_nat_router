@@ -578,6 +578,23 @@ static void qr_task(void *arg)
         ioctl(s_fd, VIDIOC_QBUF, &buf);
     }
 
+    /* Release the camera: without STREAMOFF the sensor/ISP keep capturing
+     * (and drawing power) long after the user leaves the scan screen. */
+    if (s_fd >= 0) {
+        int type = V4L2_BUF_TYPE_VIDEO_CAPTURE;
+        ioctl(s_fd, VIDIOC_STREAMOFF, &type);
+        for (int i = 0; i < QR_BUFS; i++) {
+            if (s_bufs[i].start != NULL && s_bufs[i].start != (void *)-1) {
+                munmap(s_bufs[i].start, s_bufs[i].length);
+            }
+            s_bufs[i].start = NULL;
+            s_bufs[i].length = 0;
+        }
+        close(s_fd);
+        s_fd = -1;
+        ESP_LOGI(TAG, "camera released");
+    }
+
     s_task = NULL;
     vTaskDelete(NULL);
 }
