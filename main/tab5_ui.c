@@ -244,7 +244,7 @@ static void page_refresh(ui_page_t page)
         build_placeholder(page);
     }
     lv_obj_update_layout(s_title_row);
-    lv_obj_align(s_title_row, LV_ALIGN_CENTER, 0, 0);
+    lv_obj_align(s_title_row, LV_ALIGN_LEFT_MID, 100, 0);
 }
 
 static void back_cb(lv_event_t *e)
@@ -317,7 +317,7 @@ void tab5_ui_start(void)
     lv_obj_set_style_pad_column(s_title_row, 10, 0);
     lv_obj_set_flex_flow(s_title_row, LV_FLEX_FLOW_ROW);
     lv_obj_set_flex_align(s_title_row, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-    lv_obj_align(s_title_row, LV_ALIGN_CENTER, 0, 0);
+    lv_obj_align(s_title_row, LV_ALIGN_LEFT_MID, 100, 0);
 
     s_icon = mk_label(s_title_row, LV_SYMBOL_WIFI, &lv_font_montserrat_32,
                       lv_color_hex(0x00d9ff), 0, 0);
