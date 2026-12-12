@@ -222,6 +222,54 @@ if old in text:
     text = text.replace(old, new, 1)
     print("patched tx_needed stale handle", flush=True)
 
+# 7. Do not hold the SDIO bus lock while waiting for slave tx buffers,
+#    otherwise the read task is starved and the slave queue fills up.
+old = (
+    "\t\t\t\tif (retry < MAX_WRITE_BUF_RETRIES/2)\n"
+    "\t\t\t\t\tg_h.funcs->_h_msleep(1);\n"
+)
+new = (
+    "\t\t\t\tif (retry < MAX_WRITE_BUF_RETRIES/2) {\n"
+    "\t\t\t\t\t/* Never hold the SDIO bus lock while waiting:\n"
+    "\t\t\t\t\t * the read task must keep draining the slave. */\n"
+    "\t\t\t\t\tSDIO_DRV_UNLOCK();\n"
+    "\t\t\t\t\tg_h.funcs->_h_msleep(1);\n"
+    "\t\t\t\t\tSDIO_DRV_LOCK();\n"
+    "\t\t\t\t}\n"
+)
+if old in text:
+    text = text.replace(old, new, 1)
+    print("patched busy-wait lock release", flush=True)
+
+# 8a. An unresponsive slave must not restart the P4; drop the packet.
+old = (
+    "\t\t\t\t\tESP_LOGE(TAG, \"%s: SDIO slave unresponsive, restart host\", __func__);\n"
+    "\t\t\t\t\tg_h.funcs->_h_restart_host();\n"
+)
+new = (
+    "\t\t\t\t\tESP_LOGE(TAG, \"%s: SDIO slave unresponsive, dropping tx\", __func__);\n"
+    "\t\t\t\t\treturn BUFFER_UNAVAILABLE;\n"
+)
+if old in text:
+    text = text.replace(old, new, 1)
+    print("patched unresponsive no restart", flush=True)
+
+# 8b. A failed write must not restart the P4 either; drop the frame.
+old = (
+    "\t\t\t\t\tSDIO_DRV_UNLOCK();\n"
+    "\t\t\t\t\tESP_LOGE(TAG, \"Unrecoverable host sdio state, reset host mcu\");\n"
+    "\t\t\t\t\tg_h.funcs->_h_restart_host();\n"
+    "\t\t\t\t\tgoto done;\n"
+)
+new = (
+    "\t\t\t\t\tSDIO_DRV_UNLOCK();\n"
+    "\t\t\t\t\tESP_LOGE(TAG, \"Unrecoverable host sdio state, dropping frame\");\n"
+    "\t\t\t\t\tgoto done;\n"
+)
+if old in text:
+    text = text.replace(old, new, 1)
+    print("patched write failure no restart", flush=True)
+
 if sdio.exists():
     sdio.write_text(text)
 
