@@ -1,3 +1,9 @@
+# Re-apply robustness patches to the managed esp_hosted component (it is
+# re-downloaded by the component manager, so the fixes cannot live there).
+execute_process(
+    COMMAND python3 ${CMAKE_CURRENT_LIST_DIR}/../tools/patch_hosted.py
+    RESULT_VARIABLE PATCH_HOSTED_RC)
+
 set(main_priv_requires
     pcap_capture esp_wifi esp_netif console nvs_flash driver esp_http_server
     fatfs cmd_router dhcpserver wpa_supplicant cmd_system acl remote_console
