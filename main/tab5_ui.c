@@ -153,15 +153,18 @@ static void key_event_cb(lv_event_t *e)
             c -= 32;
         }
         lv_textarea_add_char(ctx->ta, (uint32_t)c);
+        lv_obj_add_state(ctx->ta, LV_STATE_FOCUSED);
         return;
     }
 
     switch (code) {
     case KB_KEY_DEL:
         lv_textarea_delete_char(ctx->ta);
+        lv_obj_add_state(ctx->ta, LV_STATE_FOCUSED);
         break;
     case KB_KEY_SPACE:
         lv_textarea_add_char(ctx->ta, ' ');
+        lv_obj_add_state(ctx->ta, LV_STATE_FOCUSED);
         break;
     case KB_KEY_SHIFT:
         ctx->shift = !ctx->shift;
@@ -336,6 +339,16 @@ static void open_keyboard(const char *title, const char *initial, bool password,
     lv_obj_set_style_border_color(ta, lv_color_hex(0x334155), 0);
     lv_obj_set_style_border_width(ta, 1, 0);
     lv_obj_set_style_radius(ta, 12, 0);
+
+    /* Make the insertion caret visible and keep the textarea focused while
+     * the custom keypad sends characters. */
+    lv_obj_set_style_bg_color(ta, lv_color_hex(0x00d9ff), LV_PART_CURSOR);
+    lv_obj_set_style_bg_opa(ta, LV_OPA_COVER, LV_PART_CURSOR);
+    lv_obj_set_style_width(ta, 3, LV_PART_CURSOR);
+    lv_obj_set_style_anim_duration(ta, 500, LV_PART_CURSOR);
+    lv_obj_add_state(ta, LV_STATE_FOCUSED);
+    lv_textarea_set_cursor_pos(ta, LV_TEXTAREA_CURSOR_LAST);
+    lv_obj_send_event(ta, LV_EVENT_FOCUSED, NULL);
 
     lv_obj_t *keys = lv_obj_create(panel);
     ctx->keys = keys;
