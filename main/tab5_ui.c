@@ -10,6 +10,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <math.h>
 #include "esp_system.h"
 #include "nvs_flash.h"
 #include "freertos/FreeRTOS.h"
@@ -25,6 +26,7 @@
 #include "router_globals.h"
 #include "tab5_qr.h"
 #include "tab5_power.h"
+#include "accel_gyro_bmi270.h"
 
 static const char *TAG = "tab5_ui";
 static lv_display_t *s_disp;
@@ -55,6 +57,10 @@ static lv_obj_t *v_vpn_nav_btn;
 static lv_obj_t *s_bat_fill, *s_bat_bolt, *s_bat_pct, *s_bat_body;
 static bool s_bat_fill_anim;
 static int s_idle_battery_s;   /* seconds on battery with no AP client */
+static lv_indev_t *s_indev;
+static bool s_screen_off;
+static uint32_t s_screen_idle_ms;
+#define SCREEN_IDLE_MS 60000
 
 static void config_reboot_cb(lv_event_t *e);
 static void config_factory_cb(lv_event_t *e);
@@ -538,6 +544,70 @@ static void battery_fill_anim_start(void)
     lv_anim_set_repeat_count(&a, LV_ANIM_REPEAT_INFINITE);
     lv_anim_set_exec_cb(&a, (lv_anim_exec_xcb_t)lv_obj_set_width);
     lv_anim_start(&a);
+}
+
+static void screen_off(void)
+{
+    if (s_screen_off) {
+        return;
+    }
+    s_screen_off = true;
+    s_screen_idle_ms = 0;
+    bsp_display_backlight_off();
+    if (s_indev != NULL) {
+        lv_indev_enable(s_indev, false);
+    }
+    /* Arm the accelerometer any-motion interrupt for tap-to-wake. */
+    if (accel_gyro_bmi270_motion_irq()) {
+        accel_gyro_bmi270_clear_irq_int();
+    }
+    ESP_LOGI(TAG, "screen off (idle)");
+}
+
+static void screen_on(void)
+{
+    if (!s_screen_off) {
+        return;
+    }
+    s_screen_off = false;
+    s_screen_idle_ms = 0;
+    bsp_display_backlight_on();
+    if (s_indev != NULL) {
+        lv_indev_enable(s_indev, true);
+    }
+    ESP_LOGI(TAG, "screen on (tap)");
+}
+
+static void screen_timer_cb(lv_timer_t *t)
+{
+    (void)t;
+    if (s_screen_off) {
+        if (accel_gyro_bmi270_check_irq()) {
+            accel_gyro_bmi270_clear_irq_int();
+            screen_on();
+            return;
+        }
+        /* Fallback: a knock makes |a| deviate far from 1 g (8192 LSB). */
+        struct bmi2_sens_data d;
+        accel_gyro_bmi270_get_data(&d);
+        float mag = sqrtf((float)d.acc.x * d.acc.x + (float)d.acc.y * d.acc.y +
+                          (float)d.acc.z * d.acc.z);
+        if (mag > 0.0f && (mag < 5500.0f || mag > 11500.0f)) {
+            accel_gyro_bmi270_clear_irq_int();
+            screen_on();
+        }
+        return;
+    }
+    s_screen_idle_ms += 100;
+    if (s_screen_idle_ms >= SCREEN_IDLE_MS) {
+        screen_off();
+    }
+}
+
+static void screen_activity_cb(lv_event_t *e)
+{
+    (void)e;
+    s_screen_idle_ms = 0;
 }
 
 static void battery_refresh_cb(lv_timer_t *t)
@@ -1897,6 +1967,10 @@ void tab5_ui_init(void)
 
     bsp_io_expander_pi4ioe_init(bsp_i2c_get_handle());
     tab5_power_init();
+    if (accel_gyro_bmi270_init(bsp_i2c_get_handle()) == ESP_OK) {
+        accel_gyro_bmi270_clear_irq_int();
+        accel_gyro_bmi270_enable_sensor();
+    }
     bsp_set_wifi_power_enable(true);
     bsp_reset_tp();
 
@@ -1971,6 +2045,12 @@ void tab5_ui_start(void)
 
     battery_init(bar);
     lv_timer_create(battery_refresh_cb, 2000, NULL);
+
+    s_indev = lv_indev_get_next(NULL);
+    if (s_indev != NULL) {
+        lv_indev_add_event_cb(s_indev, screen_activity_cb, LV_EVENT_PRESSED, NULL);
+    }
+    lv_timer_create(screen_timer_cb, 100, NULL);
 
     s_content = lv_obj_create(scr);
     lv_obj_set_size(s_content, 720, 1140);

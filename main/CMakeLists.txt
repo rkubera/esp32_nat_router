@@ -13,7 +13,7 @@ endif()
 list(APPEND main_priv_requires espressif__mdns)
 
 if(IDF_TARGET STREQUAL "esp32p4")
-    list(APPEND main_priv_requires tab5_bsp esp_lvgl_port esp_video quirc esp_driver_ppa zxing)
+    list(APPEND main_priv_requires tab5_bsp esp_lvgl_port esp_video quirc esp_driver_ppa zxing sensor_bmi270)
 endif()
 
 idf_component_register(SRCS "esp32_nat_router.c"
