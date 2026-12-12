@@ -415,6 +415,7 @@ static lv_obj_t *mk_card(lv_obj_t *parent, int y, int h)
     lv_obj_set_style_border_color(c, lv_color_hex(0x263859), 0);
     lv_obj_set_style_pad_all(c, 20, 0);
     lv_obj_clear_flag(c, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_clear_flag(c, LV_OBJ_FLAG_CLICKABLE);
     return c;
 }
 
@@ -711,6 +712,12 @@ static void config_save_cb(lv_event_t *e)
     esp_restart();
 }
 
+static void config_reboot_cb(lv_event_t *e)
+{
+    (void)e;
+    esp_restart();
+}
+
 static void build_config(void)
 {
     s_cfg_err = NULL;
@@ -729,15 +736,15 @@ static void build_config(void)
     s_cfg_hostname = mk_field(c1, "Hostname", hostname, false, 358);
     s_cfg_dns = mk_field(c1, "DNS server (optional)", ap_dns, false, 458);
 
-    lv_obj_t *c2 = mk_card(s_content, 632, 250);
+    lv_obj_t *c2 = mk_card(s_content, 632, 300);
     mk_label(c2, "Options", &lv_font_montserrat_32, lv_color_hex(0x00d9ff), 10, 8);
-    add_switch_row(c2, "Hide SSID", ap_ssid_hidden != 0, &s_cfg_hidden, 60);
-    add_switch_row(c2, "Enable NAT", ap_nat_enabled != 0, &s_cfg_nat, 130);
-    add_switch_row(c2, "AP enabled", !ap_disabled, &s_cfg_ap_enabled, 200);
+    add_switch_row(c2, "Hide SSID", ap_ssid_hidden != 0, &s_cfg_hidden, 50);
+    add_switch_row(c2, "Enable NAT", ap_nat_enabled != 0, &s_cfg_nat, 120);
+    add_switch_row(c2, "AP enabled", !ap_disabled, &s_cfg_ap_enabled, 190);
 
     lv_obj_t *save_btn = lv_button_create(s_content);
     lv_obj_set_size(save_btn, 680, 90);
-    lv_obj_set_pos(save_btn, 0, 900);
+    lv_obj_set_pos(save_btn, 0, 930);
     lv_obj_set_style_bg_color(save_btn, lv_color_hex(0x166534), 0);
     lv_obj_set_style_radius(save_btn, 20, 0);
     lv_obj_add_event_cb(save_btn, config_save_cb, LV_EVENT_CLICKED, NULL);
@@ -750,6 +757,20 @@ static void build_config(void)
     s_cfg_err = mk_label(s_content, "", &lv_font_montserrat_20, lv_color_hex(0xff5252), 0, 1010);
     lv_obj_set_width(s_cfg_err, 680);
     lv_obj_set_style_text_align(s_cfg_err, LV_TEXT_ALIGN_CENTER, 0);
+
+    lv_obj_t *c3 = mk_card(s_content, 1090, 240);
+    mk_label(c3, "Device", &lv_font_montserrat_32, lv_color_hex(0x00d9ff), 10, 8);
+    lv_obj_t *rb = lv_button_create(c3);
+    lv_obj_set_size(rb, 320, 80);
+    lv_obj_set_pos(rb, 10, 70);
+    lv_obj_set_style_bg_color(rb, lv_color_hex(0x7f1d1d), 0);
+    lv_obj_set_style_radius(rb, 16, 0);
+    lv_obj_add_event_cb(rb, config_reboot_cb, LV_EVENT_CLICKED, NULL);
+    lv_obj_t *rbl = lv_label_create(rb);
+    lv_label_set_text(rbl, "Reboot");
+    lv_obj_set_style_text_font(rbl, &lv_font_montserrat_24, 0);
+    lv_obj_set_style_text_color(rbl, lv_color_white(), 0);
+    lv_obj_center(rbl);
 }
 
 /* ---------- WiFi scan ---------- */
@@ -994,6 +1015,8 @@ void tab5_ui_start(void)
     lv_obj_set_style_bg_opa(s_content, LV_OPA_TRANSP, 0);
     lv_obj_set_style_border_width(s_content, 0, 0);
     lv_obj_set_style_pad_all(s_content, 20, 0);
+    lv_obj_add_flag(s_content, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_scroll_dir(s_content, LV_DIR_VER);
     lv_obj_set_scrollbar_mode(s_content, LV_SCROLLBAR_MODE_AUTO);
 
     page_refresh(PAGE_INDEX);
