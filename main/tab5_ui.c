@@ -48,7 +48,7 @@ static lv_obj_t *s_title_row;
 static lv_obj_t *s_icon;
 
 /* Live Index values */
-static lv_obj_t *v_ap_ssid, *v_ap_ip, *v_clients, *v_uplink;
+static lv_obj_t *v_ap_ssid, *v_ap_ip, *v_web, *v_clients, *v_uplink;
 static lv_obj_t *v_sta_ip, *v_vpn, *v_bytes, *v_uptime;
 
 static const char *page_title(ui_page_t p)
@@ -642,7 +642,7 @@ static lv_obj_t *mk_nav_button(lv_obj_t *parent, const char *text, ui_page_t pag
 
 static void clear_index_ptrs(void)
 {
-    v_ap_ssid = v_ap_ip = v_clients = v_uplink = NULL;
+    v_ap_ssid = v_ap_ip = v_web = v_clients = v_uplink = NULL;
     v_sta_ip = v_vpn = v_bytes = v_uptime = NULL;
 }
 
@@ -661,6 +661,8 @@ static void index_refresh_cb(lv_timer_t *t)
     a.addr = my_ap_ip;
     snprintf(buf, sizeof(buf), IPSTR, IP2STR(&a));
     lv_label_set_text(v_ap_ip, buf);
+    snprintf(buf, sizeof(buf), "http://" IPSTR, IP2STR(&a));
+    lv_label_set_text(v_web, buf);
 
     resync_connect_count();
     snprintf(buf, sizeof(buf), "%u", (unsigned)connect_count);
@@ -724,19 +726,22 @@ static void build_index(void)
     lv_obj_clear_flag(card, LV_OBJ_FLAG_SCROLLABLE);
 
     static const char *labels[] = {
-        "AP SSID", "AP IP", "AP Clients", "Uplink",
+        "AP SSID", "AP IP", "Web console", "AP Clients", "Uplink",
         "STA IP", "VPN", "Bytes up/down", "Uptime",
     };
     lv_obj_t **vals[] = {
-        &v_ap_ssid, &v_ap_ip, &v_clients, &v_uplink,
+        &v_ap_ssid, &v_ap_ip, &v_web, &v_clients, &v_uplink,
         &v_sta_ip, &v_vpn, &v_bytes, &v_uptime,
     };
 
-    for (int i = 0; i < 8; i++) {
-        int y = 6 + i * 68;
+    for (int i = 0; i < 9; i++) {
+        int y = 6 + i * 62;
         mk_label(card, labels[i], &lv_font_montserrat_24, lv_color_hex(0x8a93a6), 8, y);
         *vals[i] = mk_label(card, "-", &lv_font_montserrat_24, lv_color_hex(0xffffff), 250, y);
     }
+    /* No bold face is linked in; fake bold with a same-colour outline. */
+    lv_obj_set_style_text_outline_stroke_width(v_web, 2, 0);
+    lv_obj_set_style_text_outline_stroke_color(v_web, lv_color_white(), 0);
 
     mk_label(s_content, "Router", &lv_font_montserrat_28, lv_color_hex(0x00d9ff), 8, 610);
 
@@ -1687,7 +1692,7 @@ static void vpn_toggle_cb(lv_event_t *e)
 
     if (vpn_enabled) {
         /* Disable without a mandatory reboot. */
-        if (xTaskCreate(vpn_disable_task, "vpn_disable", 4096, NULL, 5, NULL) != pdPASS) {
+        if (xTaskCreate(vpn_disable_task, "vpn_disable", 8192, NULL, 5, NULL) != pdPASS) {
             vpn_enabled = 0;
             set_config_param_int("vpn_enabled", 0);
             page_refresh(PAGE_VPN);
@@ -1773,7 +1778,7 @@ static void vpn_apply_task(void *arg)
 
 void tab5_vpn_apply_async(void)
 {
-    if (xTaskCreate(vpn_apply_task, "vpn_apply", 6144, NULL, 5, NULL) != pdPASS) {
+    if (xTaskCreate(vpn_apply_task, "vpn_apply", 12288, NULL, 5, NULL) != pdPASS) {
         ESP_LOGE(TAG, "failed to start vpn_apply task");
     }
 }
@@ -1824,7 +1829,7 @@ static void vpn_delete_now(void *arg)
 {
     (void)arg;
     if (s_vpn_err) lv_label_set_text(s_vpn_err, "");
-    if (xTaskCreate(vpn_delete_task, "vpn_delete", 4096, NULL, 5, NULL) != pdPASS) {
+    if (xTaskCreate(vpn_delete_task, "vpn_delete", 8192, NULL, 5, NULL) != pdPASS) {
         if (s_vpn_err) lv_label_set_text(s_vpn_err, "Failed to delete configuration");
     }
 }

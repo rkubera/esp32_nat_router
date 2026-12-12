@@ -17,6 +17,7 @@
 #include <inttypes.h>
 #include <time.h>
 #include <pthread.h>
+#include "tab5_diag.h"
 #include "esp_system.h"
 #include "esp_log.h"
 #include "esp_timer.h"
@@ -1283,6 +1284,7 @@ esp_err_t antenna_switch_set(int gpio, int state, int en_gpio)
 void app_main(void)
 {
     initialize_nvs();
+    tab5_diag_init();
     load_log_level();  // Apply saved log level early
 
     /* Restore timezone from NVS */
