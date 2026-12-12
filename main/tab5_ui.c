@@ -8,7 +8,11 @@
 #if CONFIG_IDF_TARGET_ESP32P4
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
+#include "esp_system.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
 #include "bsp/m5stack_tab5.h"
 #include "bsp/display.h"
 #include "esp_lvgl_port.h"
@@ -64,6 +68,234 @@ static lv_obj_t *mk_label(lv_obj_t *parent, const char *text, const lv_font_t *f
     lv_obj_set_style_text_color(l, color, 0);
     lv_obj_set_pos(l, x, y);
     return l;
+}
+
+
+/* ---------- On-screen keyboard ---------- */
+typedef void (*kb_done_cb_t)(const char *text, void *user);
+
+typedef struct {
+    lv_obj_t *modal;
+    lv_obj_t *ta;
+    kb_done_cb_t cb;
+    void *user;
+} kb_ctx_t;
+
+static void kb_close(kb_ctx_t *ctx, bool ok)
+{
+    char buf[128];
+    buf[0] = '\0';
+    if (ok && ctx->ta) {
+        strlcpy(buf, lv_textarea_get_text(ctx->ta), sizeof(buf));
+    }
+    kb_done_cb_t cb = ctx->cb;
+    void *user = ctx->user;
+    lv_obj_delete(ctx->modal);
+    free(ctx);
+    if (ok && cb) {
+        cb(buf, user);
+    }
+}
+
+static void kb_event_cb(lv_event_t *e)
+{
+    kb_ctx_t *ctx = (kb_ctx_t *)lv_event_get_user_data(e);
+    lv_event_code_t code = lv_event_get_code(e);
+    if (code == LV_EVENT_READY) {
+        kb_close(ctx, true);
+    } else if (code == LV_EVENT_CANCEL) {
+        kb_close(ctx, false);
+    }
+}
+
+static void open_keyboard(const char *title, const char *initial, bool password,
+                          kb_done_cb_t cb, void *user)
+{
+    kb_ctx_t *ctx = calloc(1, sizeof(*ctx));
+    if (ctx == NULL) {
+        return;
+    }
+    ctx->cb = cb;
+    ctx->user = user;
+
+    lv_obj_t *modal = lv_obj_create(lv_layer_top());
+    ctx->modal = modal;
+    lv_obj_set_size(modal, 720, 1280);
+    lv_obj_set_pos(modal, 0, 0);
+    lv_obj_set_style_bg_color(modal, lv_color_black(), 0);
+    lv_obj_set_style_bg_opa(modal, LV_OPA_60, 0);
+    lv_obj_set_style_border_width(modal, 0, 0);
+    lv_obj_set_style_pad_all(modal, 0, 0);
+    lv_obj_add_flag(modal, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_clear_flag(modal, LV_OBJ_FLAG_SCROLLABLE);
+
+    lv_obj_t *panel = lv_obj_create(modal);
+    lv_obj_set_size(panel, 700, 780);
+    lv_obj_align(panel, LV_ALIGN_BOTTOM_MID, 0, 0);
+    lv_obj_set_style_bg_color(panel, lv_color_hex(0x16213e), 0);
+    lv_obj_set_style_bg_opa(panel, LV_OPA_COVER, 0);
+    lv_obj_set_style_radius(panel, 24, 0);
+    lv_obj_set_style_border_width(panel, 2, 0);
+    lv_obj_set_style_border_color(panel, lv_color_hex(0x00d9ff), 0);
+    lv_obj_set_style_pad_all(panel, 20, 0);
+    lv_obj_clear_flag(panel, LV_OBJ_FLAG_SCROLLABLE);
+
+    mk_label(panel, title, &lv_font_montserrat_32, lv_color_hex(0x00d9ff), 10, 8);
+
+    lv_obj_t *ta = lv_textarea_create(panel);
+    ctx->ta = ta;
+    lv_obj_set_pos(ta, 20, 66);
+    lv_obj_set_size(ta, 660, 72);
+    lv_textarea_set_one_line(ta, true);
+    lv_textarea_set_max_length(ta, 64);
+    lv_textarea_set_text(ta, initial ? initial : "");
+    if (password) {
+        lv_textarea_set_password_mode(ta, true);
+    }
+    lv_obj_set_style_text_font(ta, &lv_font_montserrat_24, 0);
+    lv_obj_set_style_bg_color(ta, lv_color_hex(0x0f172a), 0);
+    lv_obj_set_style_text_color(ta, lv_color_white(), 0);
+    lv_obj_set_style_border_color(ta, lv_color_hex(0x334155), 0);
+    lv_obj_set_style_border_width(ta, 1, 0);
+    lv_obj_set_style_radius(ta, 12, 0);
+
+    lv_obj_t *kb = lv_keyboard_create(panel);
+    lv_obj_set_pos(kb, 20, 160);
+    lv_obj_set_size(kb, 660, 580);
+    lv_keyboard_set_textarea(kb, ta);
+    lv_keyboard_set_mode(kb, LV_KEYBOARD_MODE_TEXT_LOWER);
+    lv_obj_add_event_cb(kb, kb_event_cb, LV_EVENT_READY, ctx);
+    lv_obj_add_event_cb(kb, kb_event_cb, LV_EVENT_CANCEL, ctx);
+}
+
+static void ta_set_text_cb(const char *text, void *user)
+{
+    lv_textarea_set_text((lv_obj_t *)user, text);
+}
+
+static void ta_click_cb(lv_event_t *e)
+{
+    lv_obj_t *ta = lv_event_get_target(e);
+    bool password = (bool)(uintptr_t)lv_event_get_user_data(e);
+    open_keyboard(password ? "Password" : "SSID", lv_textarea_get_text(ta), password,
+                  ta_set_text_cb, ta);
+}
+
+static lv_obj_t *mk_field(lv_obj_t *parent, const char *label, const char *initial,
+                          bool password, int y)
+{
+    mk_label(parent, label, &lv_font_montserrat_24, lv_color_hex(0x8a93a6), 10, y);
+
+    lv_obj_t *ta = lv_textarea_create(parent);
+    lv_obj_set_pos(ta, 10, y + 32);
+    lv_obj_set_size(ta, 620, 64);
+    lv_textarea_set_one_line(ta, true);
+    lv_textarea_set_max_length(ta, 64);
+    lv_textarea_set_text(ta, initial ? initial : "");
+    if (password) {
+        lv_textarea_set_password_mode(ta, true);
+    }
+    lv_obj_set_style_text_font(ta, &lv_font_montserrat_24, 0);
+    lv_obj_set_style_bg_color(ta, lv_color_hex(0x0f172a), 0);
+    lv_obj_set_style_text_color(ta, lv_color_white(), 0);
+    lv_obj_set_style_border_color(ta, lv_color_hex(0x334155), 0);
+    lv_obj_set_style_border_width(ta, 1, 0);
+    lv_obj_set_style_radius(ta, 12, 0);
+    lv_obj_set_style_pad_left(ta, 12, 0);
+    lv_obj_add_event_cb(ta, ta_click_cb, LV_EVENT_CLICKED, (void *)(uintptr_t)password);
+    return ta;
+}
+
+static lv_obj_t *mk_card(lv_obj_t *parent, int y, int h)
+{
+    lv_obj_t *c = lv_obj_create(parent);
+    lv_obj_set_size(c, 680, h);
+    lv_obj_set_pos(c, 0, y);
+    lv_obj_set_style_bg_color(c, lv_color_hex(0x16213e), 0);
+    lv_obj_set_style_bg_opa(c, LV_OPA_COVER, 0);
+    lv_obj_set_style_radius(c, 30, 0);
+    lv_obj_set_style_border_width(c, 2, 0);
+    lv_obj_set_style_border_color(c, lv_color_hex(0x263859), 0);
+    lv_obj_set_style_pad_all(c, 20, 0);
+    lv_obj_clear_flag(c, LV_OBJ_FLAG_SCROLLABLE);
+    return c;
+}
+
+/* ---------- Setup ---------- */
+static lv_obj_t *s_ap_ssid_ta, *s_ap_pw_ta, *s_sta_ssid_ta, *s_sta_pw_ta, *s_setup_err;
+
+static void setup_save_cb(lv_event_t *e)
+{
+    (void)e;
+    const char *ap_ssid_txt = lv_textarea_get_text(s_ap_ssid_ta);
+    const char *ap_pw = lv_textarea_get_text(s_ap_pw_ta);
+    const char *sta_ssid = lv_textarea_get_text(s_sta_ssid_ta);
+    const char *sta_pw = lv_textarea_get_text(s_sta_pw_ta);
+
+    size_t plen = strlen(ap_pw);
+    if (plen > 0 && plen < 8) {
+        if (s_setup_err) {
+            lv_label_set_text(s_setup_err, "AP password must be empty or at least 8 characters");
+        }
+        return;
+    }
+
+    set_config_param_str("ap_ssid", ap_ssid_txt);
+    set_config_param_str("ap_passwd", ap_pw);
+    set_config_param_str("ssid", sta_ssid);
+    set_config_param_str("passwd", sta_pw);
+    esp_restart();
+}
+
+static void page_refresh(ui_page_t page);
+
+static void goto_scan_cb(lv_event_t *e)
+{
+    (void)e;
+    page_refresh(PAGE_SCAN);
+}
+
+static void build_setup(void)
+{
+    s_setup_err = NULL;
+
+    lv_obj_t *c1 = mk_card(s_content, 0, 320);
+    mk_label(c1, "Access Point", &lv_font_montserrat_32, lv_color_hex(0x00d9ff), 10, 8);
+    s_ap_ssid_ta = mk_field(c1, "SSID", ap_ssid, false, 58);
+    s_ap_pw_ta = mk_field(c1, "Password", ap_passwd, true, 163);
+
+    lv_obj_t *c2 = mk_card(s_content, 332, 320);
+    mk_label(c2, "Uplink (Internet)", &lv_font_montserrat_32, lv_color_hex(0x00d9ff), 10, 8);
+    s_sta_ssid_ta = mk_field(c2, "SSID", ssid, false, 58);
+    s_sta_pw_ta = mk_field(c2, "Password", passwd, true, 163);
+
+    lv_obj_t *scan_btn = lv_button_create(s_content);
+    lv_obj_set_size(scan_btn, 206, 90);
+    lv_obj_set_pos(scan_btn, 0, 676);
+    lv_obj_set_style_bg_color(scan_btn, lv_color_hex(0x0f3460), 0);
+    lv_obj_set_style_radius(scan_btn, 20, 0);
+    lv_obj_add_event_cb(scan_btn, goto_scan_cb, LV_EVENT_CLICKED, NULL);
+    lv_obj_t *sl = lv_label_create(scan_btn);
+    lv_label_set_text(sl, "Scan WiFi");
+    lv_obj_set_style_text_font(sl, &lv_font_montserrat_24, 0);
+    lv_obj_set_style_text_color(sl, lv_color_white(), 0);
+    lv_obj_center(sl);
+
+    lv_obj_t *save_btn = lv_button_create(s_content);
+    lv_obj_set_size(save_btn, 443, 90);
+    lv_obj_set_pos(save_btn, 237, 676);
+    lv_obj_set_style_bg_color(save_btn, lv_color_hex(0x166534), 0);
+    lv_obj_set_style_radius(save_btn, 20, 0);
+    lv_obj_add_event_cb(save_btn, setup_save_cb, LV_EVENT_CLICKED, NULL);
+    lv_obj_t *sv = lv_label_create(save_btn);
+    lv_label_set_text(sv, "Save & Reboot");
+    lv_obj_set_style_text_font(sv, &lv_font_montserrat_28, 0);
+    lv_obj_set_style_text_color(sv, lv_color_white(), 0);
+    lv_obj_center(sv);
+
+    s_setup_err = mk_label(s_content, "", &lv_font_montserrat_20, lv_color_hex(0xff5252), 0, 790);
+    lv_obj_set_width(s_setup_err, 680);
+    lv_obj_set_style_text_align(s_setup_err, LV_TEXT_ALIGN_CENTER, 0);
 }
 
 static void page_refresh(ui_page_t page);
@@ -232,6 +464,8 @@ static void page_refresh(ui_page_t page)
 {
     lv_obj_clean(s_content);
     clear_index_ptrs();
+    s_setup_err = NULL;
+    s_ap_ssid_ta = s_ap_pw_ta = s_sta_ssid_ta = s_sta_pw_ta = NULL;
     s_page = page;
     lv_label_set_text(s_title, page_title(page));
     if (page == PAGE_INDEX) {
@@ -241,10 +475,14 @@ static void page_refresh(ui_page_t page)
     } else {
         lv_obj_clear_flag(s_back, LV_OBJ_FLAG_HIDDEN);
         lv_obj_add_flag(s_icon, LV_OBJ_FLAG_HIDDEN);
-        build_placeholder(page);
+        if (page == PAGE_SETUP) {
+            build_setup();
+        } else {
+            build_placeholder(page);
+        }
     }
     lv_obj_update_layout(s_title_row);
-    lv_obj_align(s_title_row, LV_ALIGN_LEFT_MID, 100, 0);
+    lv_obj_align(s_title_row, LV_ALIGN_LEFT_MID, 86, 0);
 }
 
 static void back_cb(lv_event_t *e)
@@ -309,6 +547,18 @@ void tab5_ui_start(void)
     lv_obj_center(bl);
 
     /* Centered icon + title group. */
+    /* Same visual style as the back button, in the same slot. */
+    s_icon = lv_button_create(bar);
+    lv_obj_set_size(s_icon, 70, 70);
+    lv_obj_set_pos(s_icon, 12, 20);
+    lv_obj_set_style_bg_color(s_icon, lv_color_hex(0x1f2a44), 0);
+    lv_obj_set_style_radius(s_icon, 18, 0);
+    lv_obj_t *il = lv_label_create(s_icon);
+    lv_label_set_text(il, LV_SYMBOL_WIFI);
+    lv_obj_set_style_text_font(il, &lv_font_montserrat_32, 0);
+    lv_obj_set_style_text_color(il, lv_color_white(), 0);
+    lv_obj_center(il);
+
     s_title_row = lv_obj_create(bar);
     lv_obj_set_size(s_title_row, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
     lv_obj_set_style_bg_opa(s_title_row, LV_OPA_TRANSP, 0);
@@ -317,10 +567,8 @@ void tab5_ui_start(void)
     lv_obj_set_style_pad_column(s_title_row, 10, 0);
     lv_obj_set_flex_flow(s_title_row, LV_FLEX_FLOW_ROW);
     lv_obj_set_flex_align(s_title_row, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-    lv_obj_align(s_title_row, LV_ALIGN_LEFT_MID, 100, 0);
+    lv_obj_align(s_title_row, LV_ALIGN_LEFT_MID, 86, 0);
 
-    s_icon = mk_label(s_title_row, LV_SYMBOL_WIFI, &lv_font_montserrat_32,
-                      lv_color_hex(0x00d9ff), 0, 0);
     s_title = mk_label(s_title_row, "ESP32 NAT Router", &lv_font_montserrat_28,
                        lv_color_hex(0x00d9ff), 0, 0);
 
