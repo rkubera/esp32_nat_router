@@ -11,6 +11,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "esp_system.h"
+#include "nvs_flash.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "bsp/m5stack_tab5.h"
@@ -724,6 +725,29 @@ static void config_reboot_cb(lv_event_t *e)
     esp_restart();
 }
 
+static bool s_cfg_factory_armed;
+static lv_obj_t *s_cfg_factory_btn;
+static lv_obj_t *s_cfg_factory_lbl;
+
+/* Two-step confirmation, then wipe every stored setting and reboot. */
+static void config_factory_cb(lv_event_t *e)
+{
+    (void)e;
+    if (!s_cfg_factory_armed) {
+        s_cfg_factory_armed = true;
+        if (s_cfg_factory_lbl) lv_label_set_text(s_cfg_factory_lbl, "Tap again to reset");
+        if (s_cfg_factory_btn) lv_obj_set_style_bg_color(s_cfg_factory_btn, lv_color_hex(0xb45309), 0);
+        return;
+    }
+    ESP_LOGW(TAG, "Factory defaults: erasing NVS");
+    nvs_flash_deinit();
+    esp_err_t err = nvs_flash_erase();
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "nvs_flash_erase failed: %s", esp_err_to_name(err));
+    }
+    esp_restart();
+}
+
 static void build_config(void)
 {
     s_cfg_err = NULL;
@@ -764,7 +788,7 @@ static void build_config(void)
     lv_obj_set_width(s_cfg_err, 680);
     lv_obj_set_style_text_align(s_cfg_err, LV_TEXT_ALIGN_CENTER, 0);
 
-    lv_obj_t *c3 = mk_card(s_content, 1090, 240);
+    lv_obj_t *c3 = mk_card(s_content, 1090, 300);
     mk_label(c3, "Device", &lv_font_montserrat_32, lv_color_hex(0x00d9ff), 10, 8);
     lv_obj_t *rb = lv_button_create(c3);
     lv_obj_set_size(rb, 320, 80);
@@ -777,6 +801,23 @@ static void build_config(void)
     lv_obj_set_style_text_font(rbl, &lv_font_montserrat_24, 0);
     lv_obj_set_style_text_color(rbl, lv_color_white(), 0);
     lv_obj_center(rbl);
+
+    s_cfg_factory_armed = false;
+    s_cfg_factory_btn = lv_button_create(c3);
+    lv_obj_set_size(s_cfg_factory_btn, 320, 80);
+    lv_obj_set_pos(s_cfg_factory_btn, 350, 70);
+    lv_obj_set_style_bg_color(s_cfg_factory_btn, lv_color_hex(0x4b1d1d), 0);
+    lv_obj_set_style_radius(s_cfg_factory_btn, 16, 0);
+    lv_obj_add_event_cb(s_cfg_factory_btn, config_factory_cb, LV_EVENT_CLICKED, NULL);
+    s_cfg_factory_lbl = lv_label_create(s_cfg_factory_btn);
+    lv_label_set_text(s_cfg_factory_lbl, "Factory defaults");
+    lv_obj_set_style_text_font(s_cfg_factory_lbl, &lv_font_montserrat_24, 0);
+    lv_obj_set_style_text_color(s_cfg_factory_lbl, lv_color_hex(0xff8a80), 0);
+    lv_obj_center(s_cfg_factory_lbl);
+
+    lv_obj_t *fw = mk_label(c3, "Factory defaults erase WiFi, VPN, mappings and all settings.",
+                            &lv_font_montserrat_20, lv_color_hex(0x8a93a6), 10, 170);
+    lv_obj_set_width(fw, 660);
 }
 
 /* ---------- WiFi scan ---------- */
