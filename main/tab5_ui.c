@@ -1279,6 +1279,24 @@ static void index_refresh_cb(lv_timer_t *t)
     lv_label_set_text(v_uptime, up);
 }
 
+static void power_off_now(void *arg)
+{
+    (void)arg;
+    ESP_LOGW(TAG, "power off requested");
+    bsp_generate_poweroff_signal();
+    while (1) {
+        vTaskDelay(pdMS_TO_TICKS(1000));
+    }
+}
+
+static void power_off_cb(lv_event_t *e)
+{
+    (void)e;
+    modal_confirm("Power off",
+                  "Turn the router completely off?",
+                  "Power off", power_off_now, NULL);
+}
+
 static void build_index(void)
 {
     clear_index_ptrs();
@@ -1323,6 +1341,18 @@ static void build_index(void)
                                       474, 660);
     v_vpn_nav_btn = vpn_btn;
     v_vpn_nav = lv_obj_get_child(vpn_btn, 0);
+
+    lv_obj_t *poff = lv_button_create(s_content);
+    lv_obj_set_size(poff, 680, 90);
+    lv_obj_set_pos(poff, 0, 820);
+    lv_obj_set_style_bg_color(poff, lv_color_hex(0x4b1d1d), 0);
+    lv_obj_set_style_radius(poff, 20, 0);
+    lv_obj_add_event_cb(poff, power_off_cb, LV_EVENT_CLICKED, NULL);
+    lv_obj_t *pol = lv_label_create(poff);
+    lv_label_set_text(pol, LV_SYMBOL_POWER "  Power off");
+    lv_obj_set_style_text_font(pol, &lv_font_montserrat_28, 0);
+    lv_obj_set_style_text_color(pol, lv_color_hex(0xff8a80), 0);
+    lv_obj_center(pol);
 }
 
 static void build_placeholder(ui_page_t page)
