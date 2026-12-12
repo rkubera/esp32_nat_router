@@ -50,7 +50,7 @@ static lv_obj_t *s_icon;
 
 /* Live Index values */
 static lv_obj_t *v_ap_ssid, *v_ap_ip, *v_web, *v_clients, *v_uplink;
-static lv_obj_t *v_sta_ip, *v_vpn, *v_bytes, *v_uptime;
+static lv_obj_t *v_sta_ip, *v_vpn, *v_bytes, *v_uptime, *v_battery;
 static lv_obj_t *v_vpn_nav;
 static lv_obj_t *s_ant_clip, *s_ant_layer, *s_ant_slash;
 static int s_ant_h[4];
@@ -59,6 +59,7 @@ static lv_obj_t *s_bat_fill, *s_bat_bolt, *s_bat_pct, *s_bat_body;
 static bool s_bat_fill_anim;
 static int s_idle_battery_s;   /* seconds on battery with no AP client */
 static int s_low_bat_s;       /* seconds with a critical battery */
+static uint32_t s_bat_log_ms;  /* last battery telemetry log */
 static lv_indev_t *s_indev;
 static volatile bool s_screen_off;
 static volatile bool s_screen_dim;
@@ -754,11 +755,11 @@ static void battery_refresh_cb(lv_timer_t *t)
         lv_label_set_text(s_bat_pct, buf);
     }
 
-    static bool logged = false;
-    if (!logged) {
-        logged = true;
-        ESP_LOGI(TAG, "battery %.2f V %.2f A usb=%d %d%%",
-                 st.voltage, st.current, (int)st.usb, st.percent);
+    uint32_t now_ms = xTaskGetTickCount() * portTICK_PERIOD_MS;
+    if (s_bat_log_ms == 0 || now_ms - s_bat_log_ms >= 60000) {
+        s_bat_log_ms = now_ms;
+        ESP_LOGI(TAG, "battery %.2f V %.0f mA usb=%d %d%%",
+                 st.voltage, st.current * 1000.0f, (int)st.usb, st.percent);
     }
 }
 
@@ -1196,6 +1197,7 @@ static lv_obj_t *mk_nav_button(lv_obj_t *parent, const char *text, ui_page_t pag
 static void clear_index_ptrs(void)
 {
     v_ap_ssid = v_ap_ip = v_web = v_clients = v_uplink = NULL;
+    v_battery = NULL;
     v_vpn_nav = NULL;
     v_vpn_nav_btn = NULL;
     v_sta_ip = v_vpn = v_bytes = v_uptime = NULL;
@@ -1290,6 +1292,26 @@ static void index_refresh_cb(lv_timer_t *t)
     char up[32];
     format_uptime(get_uptime_seconds(), up, sizeof(up));
     lv_label_set_text(v_uptime, up);
+
+    tab5_power_state_t st;
+    tab5_power_read(&st);
+    if (!st.valid) {
+        lv_label_set_text(v_battery, "-");
+    } else if (st.usb) {
+        snprintf(buf, sizeof(buf), "%.2f V  %s", st.voltage,
+                 st.charging ? "charging" : "USB");
+        lv_label_set_text(v_battery, buf);
+    } else {
+        float watts = st.voltage * st.current;
+        if (watts > 0.05f) {
+            snprintf(buf, sizeof(buf), "%.2f V  %.0f mA  ~%.1f h", st.voltage,
+                     st.current * 1000.0f, (7.4f * st.percent / 100.0f) / watts);
+        } else {
+            snprintf(buf, sizeof(buf), "%.2f V  %.0f mA", st.voltage,
+                     st.current * 1000.0f);
+        }
+        lv_label_set_text(v_battery, buf);
+    }
 }
 
 static void power_off_now(void *arg)
@@ -1327,15 +1349,15 @@ static void build_index(void)
 
     static const char *labels[] = {
         "AP SSID", "AP IP", "Web console", "AP Clients", "Uplink",
-        "STA IP", "VPN", "Bytes up/down", "Uptime",
+        "STA IP", "VPN", "Bytes up/down", "Uptime", "Battery",
     };
     lv_obj_t **vals[] = {
         &v_ap_ssid, &v_ap_ip, &v_web, &v_clients, &v_uplink,
-        &v_sta_ip, &v_vpn, &v_bytes, &v_uptime,
+        &v_sta_ip, &v_vpn, &v_bytes, &v_uptime, &v_battery,
     };
 
-    for (int i = 0; i < 9; i++) {
-        int y = 6 + i * 62;
+    for (int i = 0; i < 10; i++) {
+        int y = 6 + i * 56;
         mk_label(card, labels[i], &lv_font_montserrat_24, lv_color_hex(0x8a93a6), 8, y);
         *vals[i] = mk_label(card, "-", &lv_font_montserrat_24, lv_color_hex(0xffffff), 250, y);
     }
