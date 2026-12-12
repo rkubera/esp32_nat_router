@@ -61,6 +61,7 @@ static lv_indev_t *s_indev;
 static volatile bool s_screen_off;
 static volatile bool s_screen_dim;
 static volatile uint32_t s_screen_idle_ms;
+static volatile uint32_t s_touch_enable_at;   /* ms; 0 = touch active */
 #define SCREEN_DIM_MS  10000
 #define SCREEN_OFF_MS  15000
 
@@ -567,6 +568,7 @@ static void screen_off(void)
     s_screen_off = true;
     s_screen_dim = false;
     s_screen_idle_ms = 0;
+    s_touch_enable_at = 0;
     bsp_display_backlight_off();
     screen_touch_enable(false);
     ESP_LOGI(TAG, "screen off (idle)");
@@ -578,13 +580,27 @@ static void screen_on(void)
     s_screen_dim = false;
     s_screen_idle_ms = 0;
     bsp_display_backlight_on();
-    screen_touch_enable(true);
+    /* Swallow the touch that came with the knock: keep the panel disabled
+     * for a moment and drop any press still held when it is re-enabled. */
+    s_touch_enable_at = xTaskGetTickCount() * portTICK_PERIOD_MS + 400;
     ESP_LOGI(TAG, "screen on (tap)");
 }
 
 static void screen_timer_cb(lv_timer_t *t)
 {
     (void)t;
+    if (s_touch_enable_at != 0) {
+        uint32_t now = xTaskGetTickCount() * portTICK_PERIOD_MS;
+        if ((int32_t)(now - s_touch_enable_at) >= 0) {
+            s_touch_enable_at = 0;
+            bsp_display_lock(0);
+            if (s_indev != NULL) {
+                lv_indev_enable(s_indev, true);
+                lv_indev_wait_release(s_indev);
+            }
+            bsp_display_unlock();
+        }
+    }
     if (s_screen_off) {
         return;   /* wake-up is handled by the IMU task */
     }
