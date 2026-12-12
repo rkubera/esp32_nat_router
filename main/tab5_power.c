@@ -106,7 +106,7 @@ void tab5_power_read(tab5_power_state_t *st)
      * USB is plugged in. Keep the last on-battery value while current flows
      * into the pack; once the charge current stops (USB still present) the
      * pack is full, so latch 100%. */
-    bool charging = st->current < -0.05f;
+    bool charging = st->current < -0.02f;
     bool external = st->usb || charging;
     if (external) {
         if (charging) {
@@ -114,7 +114,7 @@ void tab5_power_read(tab5_power_state_t *st)
                 s_soc = soc_from_voltage(st->voltage - 0.35f);
             }
             s_idle_ticks = 0;
-        } else if (++s_idle_ticks >= 3) {
+        } else if (++s_idle_ticks >= 5) {
             s_soc = 100;   /* charger finished: USB present, no current */
         }
     } else {

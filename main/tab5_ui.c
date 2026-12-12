@@ -53,6 +53,7 @@ static lv_obj_t *s_ant_clip, *s_ant_layer, *s_ant_slash;
 static int s_ant_h[4];
 static lv_obj_t *v_vpn_nav_btn;
 static lv_obj_t *s_bat_fill, *s_bat_bolt, *s_bat_pct, *s_bat_body;
+static bool s_bat_fill_anim;
 
 static void config_reboot_cb(lv_event_t *e);
 static void config_factory_cb(lv_event_t *e);
@@ -524,22 +525,17 @@ static void antenna_update(int level)
     }
 }
 
-static void battery_bolt_opa_cb(void *var, int32_t v)
+/* Repeating "filling up" animation shown while the pack charges. */
+static void battery_fill_anim_start(void)
 {
-    lv_obj_set_style_opa((lv_obj_t *)var, (lv_opa_t)v, 0);
-}
-
-static void battery_bolt_anim_start(void)
-{
-    lv_anim_delete(s_bat_bolt, battery_bolt_opa_cb);
+    lv_anim_delete(s_bat_fill, (lv_anim_exec_xcb_t)lv_obj_set_width);
     lv_anim_t a;
     lv_anim_init(&a);
-    lv_anim_set_var(&a, s_bat_bolt);
-    lv_anim_set_values(&a, LV_OPA_30, LV_OPA_COVER);
-    lv_anim_set_time(&a, 600);
-    lv_anim_set_playback_time(&a, 600);
+    lv_anim_set_var(&a, s_bat_fill);
+    lv_anim_set_values(&a, 4, 42);
+    lv_anim_set_time(&a, 1500);
     lv_anim_set_repeat_count(&a, LV_ANIM_REPEAT_INFINITE);
-    lv_anim_set_exec_cb(&a, battery_bolt_opa_cb);
+    lv_anim_set_exec_cb(&a, (lv_anim_exec_xcb_t)lv_obj_set_width);
     lv_anim_start(&a);
 }
 
@@ -553,36 +549,43 @@ static void battery_refresh_cb(lv_timer_t *t)
     }
 
     if (st.charging) {
-        /* Animate the bolt only while current actually flows into the pack. */
-        if (lv_obj_has_flag(s_bat_bolt, LV_OBJ_FLAG_HIDDEN)) {
-            lv_obj_clear_flag(s_bat_bolt, LV_OBJ_FLAG_HIDDEN);
-            battery_bolt_anim_start();
+        /* Charging: hide the percentage, keep the bolt steady and animate
+         * the cell filling up over and over until the charge completes. */
+        lv_obj_add_flag(s_bat_pct, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_clear_flag(s_bat_bolt, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_set_style_bg_color(s_bat_fill, lv_color_hex(0x00d9ff), 0);
+        if (!s_bat_fill_anim) {
+            s_bat_fill_anim = true;
+            battery_fill_anim_start();
         }
     } else {
-        if (!lv_obj_has_flag(s_bat_bolt, LV_OBJ_FLAG_HIDDEN)) {
-            lv_obj_add_flag(s_bat_bolt, LV_OBJ_FLAG_HIDDEN);
-            lv_anim_delete(s_bat_bolt, battery_bolt_opa_cb);
-            lv_obj_set_style_opa(s_bat_bolt, LV_OPA_COVER, 0);
+        if (s_bat_fill_anim) {
+            s_bat_fill_anim = false;
+            lv_anim_delete(s_bat_fill, (lv_anim_exec_xcb_t)lv_obj_set_width);
         }
+        lv_obj_clear_flag(s_bat_pct, LV_OBJ_FLAG_HIDDEN);
+
+        int w = (42 * st.percent) / 100;
+        if (w < 3 && st.percent > 0) {
+            w = 3;
+        }
+        lv_obj_set_width(s_bat_fill, w);
+        lv_color_t c = st.percent > 30 ? lv_color_hex(0x00d9ff)
+                     : st.percent > 10 ? lv_color_hex(0xffb300)
+                                       : lv_color_hex(0xff5252);
+        lv_obj_set_style_bg_color(s_bat_fill, c, 0);
+
         if (st.usb) {
             /* External power but charge complete: steady bolt. */
             lv_obj_clear_flag(s_bat_bolt, LV_OBJ_FLAG_HIDDEN);
+        } else {
+            lv_obj_add_flag(s_bat_bolt, LV_OBJ_FLAG_HIDDEN);
         }
-    }
 
-    int w = (42 * st.percent) / 100;
-    if (w < 3 && st.percent > 0) {
-        w = 3;
+        char buf[8];
+        snprintf(buf, sizeof(buf), "%d%%", st.percent);
+        lv_label_set_text(s_bat_pct, buf);
     }
-    lv_obj_set_width(s_bat_fill, w);
-    lv_color_t c = st.percent > 30 ? lv_color_hex(0x00d9ff)
-                 : st.percent > 10 ? lv_color_hex(0xffb300)
-                                   : lv_color_hex(0xff5252);
-    lv_obj_set_style_bg_color(s_bat_fill, c, 0);
-
-    char buf[8];
-    snprintf(buf, sizeof(buf), "%d%%", st.percent);
-    lv_label_set_text(s_bat_pct, buf);
 
     static bool logged = false;
     if (!logged) {
