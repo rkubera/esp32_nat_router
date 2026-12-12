@@ -15,6 +15,7 @@
 #include "vpn_config.h"
 #include "router_config.h"
 #include "portmap.h"
+#include "wifi_config.h"
 
 static const char *TAG = "vpn_mgr";
 
@@ -137,6 +138,80 @@ void vpn_reassert_default_route(void)
     if (vpn_enabled && vpn_route_all && wg_initialized && wg_ctx.netif && vpn_connected) {
         esp_wireguard_set_default(&wg_ctx);
     }
+}
+
+static char *vpn_nvs_str(const char *key)
+{
+    char *p = NULL;
+    if (get_config_param_str((char *)key, &p) != ESP_OK || p == NULL) {
+        p = strdup("");
+    }
+    return p;
+}
+
+/* Pull the persisted settings back into the globals used by vpn_connect(). */
+static void vpn_reload_globals(void)
+{
+    int v = 0;
+    if (get_config_param_int("vpn_enabled", &v) == ESP_OK) vpn_enabled = v;
+    vpn_private_key = vpn_nvs_str("vpn_privkey");
+    vpn_public_key = vpn_nvs_str("vpn_pubkey");
+    vpn_preshared_key = vpn_nvs_str("vpn_psk");
+    vpn_endpoint = vpn_nvs_str("vpn_endpoint");
+    vpn_address = vpn_nvs_str("vpn_ip");
+    vpn_netmask = vpn_nvs_str("vpn_mask");
+    if (vpn_netmask[0] == '\0') {
+        vpn_netmask = strdup("255.255.255.255");
+    }
+    vpn_dns = vpn_nvs_str("vpn_dns");
+    if (get_config_param_int("vpn_port", &v) == ESP_OK) vpn_port = v;
+    if (get_config_param_int("vpn_ka", &v) == ESP_OK) vpn_keepalive = v;
+    if (get_config_param_int("vpn_mtu", &v) == ESP_OK) {
+        if (v < VPN_MTU_MIN) v = VPN_MTU_MIN;
+        if (v > VPN_MTU_MAX) v = VPN_MTU_MAX;
+        vpn_mtu = v;
+    }
+    if (get_config_param_int("vpn_rall", &v) == ESP_OK) vpn_route_all = v;
+    if (get_config_param_int("vpn_ks", &v) == ESP_OK) vpn_killswitch = v;
+
+    if (vpn_address[0]) {
+        ip_addr_t addr, mask;
+        if (ipaddr_aton(vpn_address, &addr) &&
+            ipaddr_aton(vpn_netmask[0] ? vpn_netmask : "255.255.255.0", &mask)) {
+            vpn_set_subnet(ip_2_ip4(&addr)->addr & ip_2_ip4(&mask)->addr,
+                           ip_2_ip4(&mask)->addr);
+        }
+    }
+}
+
+esp_err_t vpn_reload(void)
+{
+    if (vpn_connected || wg_initialized) {
+        vpn_disconnect();
+    }
+    /* Drop every trace of the previous tunnel so esp_wireguard_init() can add
+     * its netif cleanly (lwIP refuses to add the same netif twice). */
+    memset(&wg_ctx, 0, sizeof(wg_ctx));
+    wg_initialized = false;
+    wg_config = (wireguard_config_t)ESP_WIREGUARD_CONFIG_DEFAULT();
+
+    vpn_reload_globals();
+
+    if (!vpn_enabled) {
+        ESP_LOGI(TAG, "VPN reloaded: disabled");
+        return ESP_OK;
+    }
+    if (vpn_private_key[0] == '\0' || vpn_public_key[0] == '\0' ||
+        vpn_endpoint[0] == '\0' || vpn_address[0] == '\0') {
+        ESP_LOGW(TAG, "VPN reloaded: configuration incomplete");
+        return ESP_ERR_INVALID_ARG;
+    }
+
+    ap_mss_clamp = (uint16_t)(vpn_mtu - 40);
+    ap_pmtu = (uint16_t)vpn_mtu;
+    esp_err_t err = vpn_connect();
+    ESP_LOGI(TAG, "VPN reloaded: %s", esp_err_to_name(err));
+    return err;
 }
 
 void vpn_disconnect(void)

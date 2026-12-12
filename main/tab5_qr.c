@@ -34,6 +34,7 @@
 #include <math.h>
 #include "vpn_config.h"
 #include "tab5_zxing.h"
+#include "tab5_ui.h"
 
 static const char *TAG = "tab5_qr";
 
@@ -481,9 +482,10 @@ static void qr_decode_task(void *arg)
                 if (ierr == ESP_OK) {
                     /* Long, clearly different from the short focus ticks. */
                     beep_play(800, 2500);
-                    vTaskDelay(pdMS_TO_TICKS(900));
-                    set_config_param_int("vpn_enabled", 1);
-                    esp_restart();
+                    vTaskDelay(pdMS_TO_TICKS(600));
+                    /* Apply the new tunnel in place; no reboot. */
+                    s_run = false;
+                    tab5_vpn_apply_async();
                 } else {
                     ESP_LOGE(TAG, "vpn_import_conf failed: %s", esp_err_to_name(ierr));
                     beep_play(600, 350);

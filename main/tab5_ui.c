@@ -893,6 +893,9 @@ static void build_scan(void)
     lv_obj_set_style_border_width(s_scan_list, 0, 0);
     lv_obj_set_style_pad_all(s_scan_list, 0, 0);
     lv_obj_set_scrollbar_mode(s_scan_list, LV_SCROLLBAR_MODE_AUTO);
+
+    /* Scan immediately on entering the page; "Scan now" rescans. */
+    scan_start_cb(NULL);
 }
 
 
@@ -1405,7 +1408,7 @@ static void vpn_toggle_cb(lv_event_t *e)
 
     vpn_enabled = 1;
     set_config_param_int("vpn_enabled", 1);
-    esp_restart();
+    tab5_vpn_apply_async();
 }
 
 static void vpn_import_sd_cb(lv_event_t *e)
@@ -1444,7 +1447,7 @@ static void vpn_import_sd_cb(lv_event_t *e)
         return;
     }
     set_config_param_int("vpn_enabled", 1);
-    esp_restart();
+    tab5_vpn_apply_async();
 }
 
 static void vpn_row(lv_obj_t *card, const char *label, const char *value, int y)
@@ -1452,6 +1455,31 @@ static void vpn_row(lv_obj_t *card, const char *label, const char *value, int y)
     mk_label(card, label, &lv_font_montserrat_24, lv_color_hex(0x8a93a6), 10, y);
     lv_obj_t *v = mk_label(card, value, &lv_font_montserrat_24, lv_color_white(), 240, y);
     lv_obj_set_width(v, 400);
+}
+
+static void vpn_apply_task(void *arg)
+{
+    (void)arg;
+    /* vpn_reload() re-reads NVS, tears the old tunnel down and brings the new
+     * one up.  Runs in its own task so the LVGL thread never blocks. */
+    esp_err_t err = vpn_reload();
+
+    bsp_display_lock(0);
+    page_refresh(PAGE_VPN);
+    if (err != ESP_OK && s_vpn_err != NULL) {
+        lv_label_set_text(s_vpn_err, err == ESP_ERR_INVALID_ARG
+                          ? "Missing WireGuard configuration"
+                          : "VPN could not connect");
+    }
+    bsp_display_unlock();
+    vTaskDelete(NULL);
+}
+
+void tab5_vpn_apply_async(void)
+{
+    if (xTaskCreate(vpn_apply_task, "vpn_apply", 6144, NULL, 5, NULL) != pdPASS) {
+        ESP_LOGE(TAG, "failed to start vpn_apply task");
+    }
 }
 
 static esp_err_t vpn_clear_tcpip(void *arg)
@@ -1550,21 +1578,26 @@ static void build_vpn(void)
     snprintf(buf, sizeof(buf), "%ld", (long)vpn_mtu);
     vpn_row(card, "MTU", buf, 316);
 
-    lv_obj_t *toggle = lv_button_create(s_content);
-    lv_obj_set_size(toggle, 330, 80);
-    lv_obj_set_pos(toggle, 0, 440);
-    lv_obj_set_style_bg_color(toggle, vpn_enabled ? lv_color_hex(0x7f1d1d) : lv_color_hex(0x166534), 0);
-    lv_obj_set_style_radius(toggle, 16, 0);
-    lv_obj_add_event_cb(toggle, vpn_toggle_cb, LV_EVENT_CLICKED, NULL);
-    lv_obj_t *tl = lv_label_create(toggle);
-    lv_label_set_text(tl, vpn_enabled ? "Disable VPN" : "Enable VPN");
-    lv_obj_set_style_text_font(tl, &lv_font_montserrat_24, 0);
-    lv_obj_set_style_text_color(tl, lv_color_white(), 0);
-    lv_obj_center(tl);
+    bool has_cfg = vpn_has_config();
+
+    /* Enable/Disable only makes sense once a config is stored. */
+    if (has_cfg) {
+        lv_obj_t *toggle = lv_button_create(s_content);
+        lv_obj_set_size(toggle, 330, 80);
+        lv_obj_set_pos(toggle, 0, 440);
+        lv_obj_set_style_bg_color(toggle, vpn_enabled ? lv_color_hex(0x7f1d1d) : lv_color_hex(0x166534), 0);
+        lv_obj_set_style_radius(toggle, 16, 0);
+        lv_obj_add_event_cb(toggle, vpn_toggle_cb, LV_EVENT_CLICKED, NULL);
+        lv_obj_t *tl = lv_label_create(toggle);
+        lv_label_set_text(tl, vpn_enabled ? "Disable VPN" : "Enable VPN");
+        lv_obj_set_style_text_font(tl, &lv_font_montserrat_24, 0);
+        lv_obj_set_style_text_color(tl, lv_color_white(), 0);
+        lv_obj_center(tl);
+    }
 
     lv_obj_t *imp = lv_button_create(s_content);
-    lv_obj_set_size(imp, 330, 80);
-    lv_obj_set_pos(imp, 350, 440);
+    lv_obj_set_size(imp, has_cfg ? 330 : 680, 80);
+    lv_obj_set_pos(imp, has_cfg ? 350 : 0, 440);
     lv_obj_set_style_bg_color(imp, lv_color_hex(0x0f3460), 0);
     lv_obj_set_style_radius(imp, 16, 0);
     lv_obj_add_event_cb(imp, vpn_import_sd_cb, LV_EVENT_CLICKED, NULL);
@@ -1598,18 +1631,23 @@ static void build_vpn(void)
     lv_obj_set_style_text_color(scl, lv_color_white(), 0);
     lv_obj_center(scl);
 
+    /* Delete is only useful when something is stored. */
     s_vpn_del_armed = false;
-    s_vpn_del_btn = lv_button_create(s_content);
-    lv_obj_set_size(s_vpn_del_btn, 680, 80);
-    lv_obj_set_pos(s_vpn_del_btn, 0, 640);
-    lv_obj_set_style_bg_color(s_vpn_del_btn, lv_color_hex(0x4b1d1d), 0);
-    lv_obj_set_style_radius(s_vpn_del_btn, 16, 0);
-    lv_obj_add_event_cb(s_vpn_del_btn, vpn_delete_cb, LV_EVENT_CLICKED, NULL);
-    s_vpn_del_lbl = lv_label_create(s_vpn_del_btn);
-    lv_label_set_text(s_vpn_del_lbl, "Delete configuration");
-    lv_obj_set_style_text_font(s_vpn_del_lbl, &lv_font_montserrat_24, 0);
-    lv_obj_set_style_text_color(s_vpn_del_lbl, lv_color_hex(0xff8a80), 0);
-    lv_obj_center(s_vpn_del_lbl);
+    s_vpn_del_btn = NULL;
+    s_vpn_del_lbl = NULL;
+    if (has_cfg) {
+        s_vpn_del_btn = lv_button_create(s_content);
+        lv_obj_set_size(s_vpn_del_btn, 680, 80);
+        lv_obj_set_pos(s_vpn_del_btn, 0, 640);
+        lv_obj_set_style_bg_color(s_vpn_del_btn, lv_color_hex(0x4b1d1d), 0);
+        lv_obj_set_style_radius(s_vpn_del_btn, 16, 0);
+        lv_obj_add_event_cb(s_vpn_del_btn, vpn_delete_cb, LV_EVENT_CLICKED, NULL);
+        s_vpn_del_lbl = lv_label_create(s_vpn_del_btn);
+        lv_label_set_text(s_vpn_del_lbl, "Delete configuration");
+        lv_obj_set_style_text_font(s_vpn_del_lbl, &lv_font_montserrat_24, 0);
+        lv_obj_set_style_text_color(s_vpn_del_lbl, lv_color_hex(0xff8a80), 0);
+        lv_obj_center(s_vpn_del_lbl);
+    }
 
     s_vpn_err = mk_label(s_content, "", &lv_font_montserrat_20, lv_color_hex(0xff5252), 0, 744);
     lv_obj_set_width(s_vpn_err, 680);
@@ -1622,7 +1660,7 @@ static void build_vpn(void)
     lv_obj_t *note = mk_label(s_content,
         "Put a WireGuard config at /sdcard/wg.conf\n"
         "and tap Import from SD.\n"
-        "The VPN restarts after import.", &lv_font_montserrat_20,
+        "The VPN connects right after import.", &lv_font_montserrat_20,
         lv_color_hex(0x8a93a6), 0, 812);
     lv_obj_set_width(note, 680);
     lv_obj_set_style_text_align(note, LV_TEXT_ALIGN_CENTER, 0);
@@ -1689,7 +1727,7 @@ static void vpn_manual_save_cb(lv_event_t *e)
         return;
     }
     set_config_param_int("vpn_enabled", 1);
-    esp_restart();
+    tab5_vpn_apply_async();
 }
 
 static void build_vpn_manual(void)
@@ -1784,7 +1822,7 @@ static void build_vpn_qr(void)
 
     lv_obj_t *hint = mk_label(s_content,
         "Hold the QR code from wg.conf in front of the back camera.\n"
-        "When it is decoded, the VPN config is imported and the device restarts.",
+        "When it is decoded, the VPN config is imported and the VPN connects.",
         &lv_font_montserrat_20, lv_color_hex(0x8a93a6), 40, 770);
     lv_obj_set_width(hint, 640);
     lv_obj_set_style_text_align(hint, LV_TEXT_ALIGN_CENTER, 0);

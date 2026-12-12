@@ -39,6 +39,11 @@ extern int32_t vpn_route_all;       // Route all traffic through VPN (1) or only
 // WireGuard VPN functions
 esp_err_t vpn_connect(void);
 void vpn_disconnect(void);
+
+/* Re-read the vpn_* settings from NVS, tear the tunnel down and bring it back
+ * up with the new configuration - no reboot needed. Returns ESP_OK when the
+ * tunnel is up (or the VPN is disabled), otherwise the connect error. */
+esp_err_t vpn_reload(void);
 bool vpn_is_connected(void);
 void vpn_connect_task(void *pvParameters);
 
