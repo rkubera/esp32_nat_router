@@ -1158,6 +1158,15 @@ void router_wifi_init(const uint8_t* mac, const char* ssid, const char* ent_user
 
     ESP_ERROR_CHECK(esp_wifi_start());
 
+    /* Repeater: the uplink radio must never sleep. Modem power save adds
+     * latency and cuts throughput badly on the AP+STA path. */
+    esp_err_t ps_err = esp_wifi_set_ps(WIFI_PS_NONE);
+    if (ps_err == ESP_OK) {
+        ESP_LOGI(TAG, "WiFi power save disabled (WIFI_PS_NONE)");
+    } else {
+        ESP_LOGW(TAG, "esp_wifi_set_ps failed: %s", esp_err_to_name(ps_err));
+    }
+
     if (strlen(ssid) > 0) {
         ESP_LOGI(TAG, "wifi_init_apsta finished.");
         ESP_LOGI(TAG, "connect to ap SSID: %s ", ssid);
