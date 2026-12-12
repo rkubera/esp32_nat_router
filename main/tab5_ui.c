@@ -31,7 +31,7 @@
 
 /* Router-only test switch: 1 = no display/UI/IMU/battery, just the router. */
 #ifndef TAB5_HEADLESS
-#define TAB5_HEADLESS 1
+#define TAB5_HEADLESS 0
 #endif
 
 static const char *TAG = "tab5_ui";
