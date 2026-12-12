@@ -69,6 +69,7 @@
 #include "oled_display.h"
 #include "led_strip_status.h"
 #include "tab5_power.h"
+#include "tab5_ui.h"
 #if !defined(CONFIG_IDF_TARGET_ESP32C5)
 #include "mdns.h"
 #endif
@@ -1622,8 +1623,8 @@ void app_main(void)
     eth_init(static_ip, subnet_mask, gateway_addr, ap_mac, ap_ssid, ap_passwd, ap_ip);
 #else
 #if CONFIG_IDF_TARGET_ESP32P4
-    /* Tab5: the C6 radio is powered through the IO expander. */
-    tab5_power_init();
+    /* Tab5: init I2C/IO expander, power the C6 and start the portrait display. */
+    tab5_ui_init();
 #endif
     router_wifi_init(mac, ssid, ent_username, ent_identity, passwd, static_ip, subnet_mask, gateway_addr, ap_mac, ap_ssid, ap_passwd, ap_ip);
 #endif
@@ -1721,6 +1722,10 @@ void app_main(void)
 
     // Initialize OLED display (ESP32-S3 defaults to enabled on GPIO17/18)
     oled_display_init();
+
+#if CONFIG_IDF_TARGET_ESP32P4
+    tab5_ui_start();
+#endif
 
     initialize_console();
 
