@@ -4,18 +4,26 @@
 The component is re-downloaded by the component manager, so these fixes
 are re-applied on every configure.
 
-1. sdio_process_rx() freed copy_payload when the rx callback returned an
-   error, but the callback (wlanif_input) already frees buff_to_free on
-   every path, including failure. That double free corrupted the heap.
-2. All rx buffer allocations asserted on failure and restarted the board.
-   Preallocate the streaming buffers up front and, if an allocation still
-   fails, drop the frame instead of aborting.
+sdio_drv.c:
+  1. sdio_process_rx() freed copy_payload when the rx callback returned an
+     error, but the callback (wlanif_input) already frees buff_to_free on
+     every path, including failure. That double free corrupted the heap.
+  2. All rx buffer allocations asserted on failure and restarted the board.
+     Preallocate the streaming buffers up front and, if an allocation still
+     fails, drop the frame instead of aborting.
+  3. sdio_write_task() only ever cleared tx_needed, so one spurious
+     semaphore made it replay a freed buffer forever.
+
+transport_drv.c:
+  4. The wifi tx path asserted when its mempool allocation failed under
+     load. Report an error instead so lwIP drops/retransmits the frame.
 """
 import sys
 from pathlib import Path
 
 root = Path(__file__).resolve().parent.parent
 sdio = root / "managed_components/espressif__esp_hosted/host/drivers/transport/sdio/sdio_drv.c"
+tdrv = root / "managed_components/espressif__esp_hosted/host/drivers/transport/transport_drv.c"
 
 text = sdio.read_text() if sdio.exists() else ""
 
@@ -157,7 +165,67 @@ if old in text:
     text = text.replace(old, new, 1)
     print("patched packet buffer alloc", flush=True)
 
+# 3. sdio_write_task stale handle: reset tx_needed for every dequeued msg.
+old = (
+    "\t\tif (g_h.funcs->_h_dequeue_item(to_slave_queue[PRIO_Q_SERIAL], &buf_handle, 0))\n"
+    "\t\t\tif (g_h.funcs->_h_dequeue_item(to_slave_queue[PRIO_Q_BT], &buf_handle, 0))\n"
+    "\t\t\t\tif (g_h.funcs->_h_dequeue_item(to_slave_queue[PRIO_Q_OTHERS], &buf_handle, 0)) {\n"
+    "\t\t\t\t\ttx_needed = 0; /* No Tx msg */\n"
+    "\t\t\t\t}\n"
+    "\n"
+    "\t\tif (tx_needed)\n"
+    "\t\t\tlen = buf_handle.payload_len;\n"
+)
+new = (
+    "\t\ttx_needed = 0;\n"
+    "\t\tif (g_h.funcs->_h_dequeue_item(to_slave_queue[PRIO_Q_SERIAL], &buf_handle, 0))\n"
+    "\t\t\tif (g_h.funcs->_h_dequeue_item(to_slave_queue[PRIO_Q_BT], &buf_handle, 0))\n"
+    "\t\t\t\tif (g_h.funcs->_h_dequeue_item(to_slave_queue[PRIO_Q_OTHERS], &buf_handle, 0)) {\n"
+    "\t\t\t\t\ttx_needed = 0; /* No Tx msg */\n"
+    "\t\t\t\t} else {\n"
+    "\t\t\t\t\ttx_needed = 1;\n"
+    "\t\t\t\t}\n"
+    "\t\t\telse {\n"
+    "\t\t\t\ttx_needed = 1;\n"
+    "\t\t\t}\n"
+    "\t\telse {\n"
+    "\t\t\ttx_needed = 1;\n"
+    "\t\t}\n"
+    "\n"
+    "\t\tif (!tx_needed)\n"
+    "\t\t\tcontinue; /* spurious semaphore: nothing to send */\n"
+    "\n"
+    "\t\tlen = buf_handle.payload_len;\n"
+)
+if old in text:
+    text = text.replace(old, new, 1)
+    print("patched tx_needed stale handle", flush=True)
+
 if sdio.exists():
     sdio.write_text(text)
+
+# 4. TX allocation failure must not assert (mempool OOM under load).
+tdrv_text = tdrv.read_text() if tdrv.exists() else ""
+
+for iface in ("STA", "AP"):
+    old = (
+        "\tcopy_buff = mempool_alloc(((struct mempool*)chan_arr[ESP_%s_IF]->memp), MAX_TRANSPORT_BUFFER_SIZE, true);\n"
+        "\tassert(copy_buff);\n" % iface
+    )
+    new = (
+        "\tcopy_buff = mempool_alloc(((struct mempool*)chan_arr[ESP_%s_IF]->memp), MAX_TRANSPORT_BUFFER_SIZE, true);\n"
+        "\tif (!copy_buff) {\n"
+        "\t\t/* Out of DMA memory: let lwIP drop the frame and retransmit\n"
+        "\t\t * instead of aborting the router. */\n"
+        "\t\tESP_LOGE(TAG, \"%s tx: no buffer for %%u bytes\", (unsigned)len);\n"
+        "\t\treturn ESP_ERR_NO_MEM;\n"
+        "\t}\n" % (iface, iface.lower())
+    )
+    if old in tdrv_text:
+        tdrv_text = tdrv_text.replace(old, new, 1)
+        print("patched %s tx alloc" % iface, flush=True)
+
+if tdrv.exists():
+    tdrv.write_text(tdrv_text)
 
 sys.exit(0)
