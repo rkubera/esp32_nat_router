@@ -19,6 +19,7 @@
 #include "esp_log.h"
 #include "esp_wifi.h"
 #include "esp_netif.h"
+#include "lwip/lwip_napt.h"
 #include "lvgl.h"
 #include "router_globals.h"
 
@@ -889,6 +890,274 @@ static void build_scan(void)
     lv_obj_set_scrollbar_mode(s_scan_list, LV_SCROLLBAR_MODE_AUTO);
 }
 
+
+/* ---------- Mappings ---------- */
+static uint8_t s_map_mac[6];
+static uint32_t s_map_ip;
+static uint16_t s_map_port;
+static uint8_t s_map_proto;
+
+static void map_mac_str(const uint8_t *mac, char *buf, size_t len)
+{
+    snprintf(buf, len, "%02X:%02X:%02X:%02X:%02X:%02X",
+             mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
+}
+
+static void map_ip_str(uint32_t ip, char *buf, size_t len)
+{
+    if (ip == 0) {
+        strlcpy(buf, "N/A", len);
+        return;
+    }
+    esp_ip4_addr_t a;
+    a.addr = ip;
+    snprintf(buf, len, IPSTR, IP2STR(&a));
+}
+
+static bool map_parse_mac(const char *txt, uint8_t mac[6])
+{
+    unsigned int v[6];
+    if (sscanf(txt, "%x:%x:%x:%x:%x:%x", &v[0], &v[1], &v[2], &v[3], &v[4], &v[5]) != 6) {
+        return false;
+    }
+    for (int i = 0; i < 6; i++) {
+        if (v[i] > 0xFF) return false;
+        mac[i] = (uint8_t)v[i];
+    }
+    return true;
+}
+
+static void map_add_dhcp_name_cb(const char *text, void *user)
+{
+    (void)user;
+    add_dhcp_reservation(s_map_mac, s_map_ip, text);
+    page_refresh(PAGE_MAPPINGS);
+}
+
+static void map_add_dhcp_ip_cb(const char *text, void *user)
+{
+    (void)user;
+    uint32_t ip = esp_ip4addr_aton(text);
+    if (ip == 0) {
+        page_refresh(PAGE_MAPPINGS);
+        return;
+    }
+    s_map_ip = ip;
+    open_keyboard("Name (optional)", "", false, map_add_dhcp_name_cb, NULL);
+}
+
+static void map_add_dhcp_mac_cb(const char *text, void *user)
+{
+    (void)user;
+    if (!map_parse_mac(text, s_map_mac)) {
+        page_refresh(PAGE_MAPPINGS);
+        return;
+    }
+    open_keyboard("IP address", "", false, map_add_dhcp_ip_cb, NULL);
+}
+
+static void map_add_dhcp_cb(lv_event_t *e)
+{
+    (void)e;
+    open_keyboard("MAC address", "", false, map_add_dhcp_mac_cb, NULL);
+}
+
+static void map_add_intport_cb(const char *text, void *user)
+{
+    (void)user;
+    int port = atoi(text);
+    if (port < 1 || port > 65535) {
+        page_refresh(PAGE_MAPPINGS);
+        return;
+    }
+    add_portmap(s_map_proto, s_map_port, s_map_ip, (uint16_t)port, 0);
+    page_refresh(PAGE_MAPPINGS);
+}
+
+static void map_add_intip_cb(const char *text, void *user)
+{
+    (void)user;
+    uint32_t ip = esp_ip4addr_aton(text);
+    if (ip == 0) {
+        page_refresh(PAGE_MAPPINGS);
+        return;
+    }
+    s_map_ip = ip;
+    open_keyboard("Internal port", "", false, map_add_intport_cb, NULL);
+}
+
+static void map_add_port_cb(const char *text, void *user)
+{
+    (void)user;
+    int port = atoi(text);
+    if (port < 1 || port > 65535) {
+        page_refresh(PAGE_MAPPINGS);
+        return;
+    }
+    s_map_port = (uint16_t)port;
+    open_keyboard("Internal IP", "", false, map_add_intip_cb, NULL);
+}
+
+static void map_add_tcp_cb(lv_event_t *e)
+{
+    (void)e;
+    s_map_proto = PROTO_TCP;
+    open_keyboard("External port", "", false, map_add_port_cb, NULL);
+}
+
+static void map_add_udp_cb(lv_event_t *e)
+{
+    (void)e;
+    s_map_proto = PROTO_UDP;
+    open_keyboard("External port", "", false, map_add_port_cb, NULL);
+}
+
+static void map_del_dhcp_cb(lv_event_t *e)
+{
+    int i = (int)(uintptr_t)lv_event_get_user_data(e);
+    if (i >= 0 && i < MAX_DHCP_RESERVATIONS && dhcp_reservations[i].valid) {
+        del_dhcp_reservation(dhcp_reservations[i].mac);
+    }
+    page_refresh(PAGE_MAPPINGS);
+}
+
+static void map_del_port_cb(lv_event_t *e)
+{
+    int i = (int)(uintptr_t)lv_event_get_user_data(e);
+    if (i >= 0 && i < IP_PORTMAP_MAX && portmap_tab[i].valid) {
+        del_portmap(portmap_tab[i].proto, portmap_tab[i].mport);
+    }
+    page_refresh(PAGE_MAPPINGS);
+}
+
+static lv_obj_t *map_del_btn(lv_obj_t *parent, int y, lv_event_cb_t cb, int idx)
+{
+    lv_obj_t *b = lv_button_create(parent);
+    lv_obj_set_size(b, 80, 50);
+    lv_obj_set_pos(b, 550, y);
+    lv_obj_set_style_bg_color(b, lv_color_hex(0x7f1d1d), 0);
+    lv_obj_set_style_radius(b, 10, 0);
+    lv_obj_add_event_cb(b, cb, LV_EVENT_CLICKED, (void *)(uintptr_t)idx);
+    lv_obj_t *l = lv_label_create(b);
+    lv_label_set_text(l, "DEL");
+    lv_obj_set_style_text_font(l, &lv_font_montserrat_20, 0);
+    lv_obj_set_style_text_color(l, lv_color_white(), 0);
+    lv_obj_center(l);
+    return b;
+}
+
+static void build_mappings(void)
+{
+    get_dhcp_reservations();
+    get_portmap_tab();
+
+    connected_client_t clients[AP_MAX_CONNECTIONS];
+    int cn = get_connected_clients(clients, AP_MAX_CONNECTIONS);
+
+    int y = 0;
+    int h1 = 90 + (cn > 0 ? cn : 1) * 64 + 20;
+    lv_obj_t *c1 = mk_card(s_content, y, h1);
+    mk_label(c1, "Connected clients", &lv_font_montserrat_32, lv_color_hex(0x00d9ff), 10, 8);
+    if (cn == 0) {
+        mk_label(c1, "No clients connected", &lv_font_montserrat_24, lv_color_hex(0x8a93a6), 10, 60);
+    } else {
+        char mac[20], ip[20];
+        for (int i = 0; i < cn; i++) {
+            map_mac_str(clients[i].mac, mac, sizeof(mac));
+            map_ip_str(clients[i].has_ip ? clients[i].ip : 0, ip, sizeof(ip));
+            char line[96];
+            snprintf(line, sizeof(line), "%s  %s  %s", mac, ip, clients[i].name);
+            mk_label(c1, line, &lv_font_montserrat_20, lv_color_white(), 10, 58 + i * 64);
+        }
+    }
+    y += h1 + 16;
+
+    int dc = 0;
+    for (int i = 0; i < MAX_DHCP_RESERVATIONS; i++) {
+        if (dhcp_reservations[i].valid) dc++;
+    }
+    int h2 = 90 + (dc > 0 ? dc : 1) * 64 + 100;
+    lv_obj_t *c2 = mk_card(s_content, y, h2);
+    mk_label(c2, "DHCP reservations", &lv_font_montserrat_32, lv_color_hex(0x00d9ff), 10, 8);
+    if (dc == 0) {
+        mk_label(c2, "No reservations", &lv_font_montserrat_24, lv_color_hex(0x8a93a6), 10, 60);
+    } else {
+        int row = 0;
+        for (int i = 0; i < MAX_DHCP_RESERVATIONS; i++) {
+            if (!dhcp_reservations[i].valid) continue;
+            char mac[20], ip[20];
+            map_mac_str(dhcp_reservations[i].mac, mac, sizeof(mac));
+            map_ip_str(dhcp_reservations[i].ip, ip, sizeof(ip));
+            char line[96];
+            snprintf(line, sizeof(line), "%s  %s  %s", mac, ip, dhcp_reservations[i].name);
+            mk_label(c2, line, &lv_font_montserrat_20, lv_color_white(), 10, 58 + row * 64);
+            map_del_btn(c2, 58 + row * 64, map_del_dhcp_cb, i);
+            row++;
+        }
+    }
+    lv_obj_t *add_dhcp = lv_button_create(c2);
+    lv_obj_set_size(add_dhcp, 300, 70);
+    lv_obj_set_pos(add_dhcp, 10, 60 + (dc > 0 ? dc : 1) * 64);
+    lv_obj_set_style_bg_color(add_dhcp, lv_color_hex(0x166534), 0);
+    lv_obj_set_style_radius(add_dhcp, 14, 0);
+    lv_obj_add_event_cb(add_dhcp, map_add_dhcp_cb, LV_EVENT_CLICKED, NULL);
+    lv_obj_t *al = lv_label_create(add_dhcp);
+    lv_label_set_text(al, "Add reservation");
+    lv_obj_set_style_text_font(al, &lv_font_montserrat_20, 0);
+    lv_obj_set_style_text_color(al, lv_color_white(), 0);
+    lv_obj_center(al);
+    y += h2 + 16;
+
+    int pc = 0;
+    for (int i = 0; i < IP_PORTMAP_MAX; i++) {
+        if (portmap_tab[i].valid) pc++;
+    }
+    int h3 = 90 + (pc > 0 ? pc : 1) * 64 + 170;
+    lv_obj_t *c3 = mk_card(s_content, y, h3);
+    mk_label(c3, "Port forwarding", &lv_font_montserrat_32, lv_color_hex(0x00d9ff), 10, 8);
+    if (pc == 0) {
+        mk_label(c3, "No port forwards", &lv_font_montserrat_24, lv_color_hex(0x8a93a6), 10, 60);
+    } else {
+        int row = 0;
+        for (int i = 0; i < IP_PORTMAP_MAX; i++) {
+            if (!portmap_tab[i].valid) continue;
+            char ip[20], line[96];
+            map_ip_str(portmap_tab[i].daddr, ip, sizeof(ip));
+            snprintf(line, sizeof(line), "%s  %u -> %s:%u  %s",
+                     portmap_tab[i].proto == PROTO_TCP ? "TCP" : "UDP",
+                     portmap_tab[i].mport, ip, portmap_tab[i].dport,
+                     portmap_tab[i].iface ? "VPN" : "STA");
+            mk_label(c3, line, &lv_font_montserrat_20, lv_color_white(), 10, 58 + row * 64);
+            map_del_btn(c3, 58 + row * 64, map_del_port_cb, i);
+            row++;
+        }
+    }
+    int by = 60 + (pc > 0 ? pc : 1) * 64;
+    lv_obj_t *at = lv_button_create(c3);
+    lv_obj_set_size(at, 300, 70);
+    lv_obj_set_pos(at, 10, by);
+    lv_obj_set_style_bg_color(at, lv_color_hex(0x0f3460), 0);
+    lv_obj_set_style_radius(at, 14, 0);
+    lv_obj_add_event_cb(at, map_add_tcp_cb, LV_EVENT_CLICKED, NULL);
+    lv_obj_t *atl = lv_label_create(at);
+    lv_label_set_text(atl, "Add TCP forward");
+    lv_obj_set_style_text_font(atl, &lv_font_montserrat_20, 0);
+    lv_obj_set_style_text_color(atl, lv_color_white(), 0);
+    lv_obj_center(atl);
+
+    lv_obj_t *au = lv_button_create(c3);
+    lv_obj_set_size(au, 300, 70);
+    lv_obj_set_pos(au, 330, by);
+    lv_obj_set_style_bg_color(au, lv_color_hex(0x0f3460), 0);
+    lv_obj_set_style_radius(au, 14, 0);
+    lv_obj_add_event_cb(au, map_add_udp_cb, LV_EVENT_CLICKED, NULL);
+    lv_obj_t *aul = lv_label_create(au);
+    lv_label_set_text(aul, "Add UDP forward");
+    lv_obj_set_style_text_font(aul, &lv_font_montserrat_20, 0);
+    lv_obj_set_style_text_color(aul, lv_color_white(), 0);
+    lv_obj_center(aul);
+}
+
 static void page_refresh(ui_page_t page)
 {
     lv_obj_clean(s_content);
@@ -914,6 +1183,8 @@ static void page_refresh(ui_page_t page)
             build_scan();
         } else if (page == PAGE_CONFIG) {
             build_config();
+        } else if (page == PAGE_MAPPINGS) {
+            build_mappings();
         } else {
             build_placeholder(page);
         }
