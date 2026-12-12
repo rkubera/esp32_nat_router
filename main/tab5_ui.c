@@ -34,6 +34,7 @@ typedef enum {
     PAGE_MAPPINGS,
     PAGE_FIREWALL,
     PAGE_VPN,
+    PAGE_VPN_MANUAL,
 } ui_page_t;
 
 static ui_page_t s_page = PAGE_INDEX;
@@ -56,6 +57,7 @@ static const char *page_title(ui_page_t p)
     case PAGE_MAPPINGS: return "Mappings";
     case PAGE_FIREWALL: return "Firewall";
     case PAGE_VPN: return "VPN";
+    case PAGE_VPN_MANUAL: return "VPN setup";
     default: return "ESP32 NAT Router";
     }
 }
@@ -1449,6 +1451,12 @@ static void vpn_row(lv_obj_t *card, const char *label, const char *value, int y)
     lv_obj_set_width(v, 400);
 }
 
+static void vpn_manual_open_cb(lv_event_t *e)
+{
+    (void)e;
+    page_refresh(PAGE_VPN_MANUAL);
+}
+
 static void build_vpn(void)
 {
     s_vpn_err = NULL;
@@ -1496,7 +1504,19 @@ static void build_vpn(void)
     lv_obj_set_style_text_color(il, lv_color_white(), 0);
     lv_obj_center(il);
 
-    s_vpn_err = mk_label(s_content, "", &lv_font_montserrat_20, lv_color_hex(0xff5252), 0, 540);
+    lv_obj_t *manual = lv_button_create(s_content);
+    lv_obj_set_size(manual, 680, 80);
+    lv_obj_set_pos(manual, 0, 540);
+    lv_obj_set_style_bg_color(manual, lv_color_hex(0x3a2a5e), 0);
+    lv_obj_set_style_radius(manual, 16, 0);
+    lv_obj_add_event_cb(manual, vpn_manual_open_cb, LV_EVENT_CLICKED, NULL);
+    lv_obj_t *ml = lv_label_create(manual);
+    lv_label_set_text(ml, "Manual setup");
+    lv_obj_set_style_text_font(ml, &lv_font_montserrat_24, 0);
+    lv_obj_set_style_text_color(ml, lv_color_white(), 0);
+    lv_obj_center(ml);
+
+    s_vpn_err = mk_label(s_content, "", &lv_font_montserrat_20, lv_color_hex(0xff5252), 0, 640);
     lv_obj_set_width(s_vpn_err, 680);
     lv_obj_set_style_text_align(s_vpn_err, LV_TEXT_ALIGN_CENTER, 0);
 
@@ -1508,9 +1528,123 @@ static void build_vpn(void)
         "Put a WireGuard config at /sdcard/wg.conf\n"
         "and tap Import from SD.\n"
         "The VPN restarts after import.", &lv_font_montserrat_20,
-        lv_color_hex(0x8a93a6), 0, 610);
+        lv_color_hex(0x8a93a6), 0, 710);
     lv_obj_set_width(note, 680);
     lv_obj_set_style_text_align(note, LV_TEXT_ALIGN_CENTER, 0);
+}
+
+
+/* ---------- VPN manual configuration ---------- */
+static lv_obj_t *s_vm_priv, *s_vm_addr, *s_vm_dns, *s_vm_mtu;
+static lv_obj_t *s_vm_pub, *s_vm_psk, *s_vm_endpoint, *s_vm_allowed, *s_vm_ka;
+static lv_obj_t *s_vm_err;
+
+static void vpn_manual_save_cb(lv_event_t *e)
+{
+    (void)e;
+
+    char addr[80];
+    const char *a = lv_textarea_get_text(s_vm_addr);
+    if (strchr(a, '/') != NULL) {
+        strlcpy(addr, a, sizeof(addr));
+    } else {
+        snprintf(addr, sizeof(addr), "%s/32", a);
+    }
+
+    char endpoint[96];
+    const char *ep = lv_textarea_get_text(s_vm_endpoint);
+    if (strchr(ep, ':') != NULL) {
+        strlcpy(endpoint, ep, sizeof(endpoint));
+    } else {
+        snprintf(endpoint, sizeof(endpoint), "%s:%ld", ep, (long)vpn_port);
+    }
+
+    char cfg[1024];
+    int n = snprintf(cfg, sizeof(cfg),
+        "[Interface]\n"
+        "PrivateKey = %s\n"
+        "Address = %s\n"
+        "DNS = %s\n"
+        "MTU = %s\n"
+        "\n"
+        "[Peer]\n"
+        "PublicKey = %s\n"
+        "PresharedKey = %s\n"
+        "Endpoint = %s\n"
+        "AllowedIPs = %s\n"
+        "PersistentKeepalive = %s\n",
+        lv_textarea_get_text(s_vm_priv),
+        addr,
+        lv_textarea_get_text(s_vm_dns),
+        lv_textarea_get_text(s_vm_mtu),
+        lv_textarea_get_text(s_vm_pub),
+        lv_textarea_get_text(s_vm_psk),
+        endpoint,
+        lv_textarea_get_text(s_vm_allowed),
+        lv_textarea_get_text(s_vm_ka));
+
+    if (n <= 0 || n >= (int)sizeof(cfg)) {
+        lv_label_set_text(s_vm_err, "Configuration too long");
+        return;
+    }
+
+    esp_err_t err = vpn_import_conf(cfg);
+    if (err != ESP_OK) {
+        lv_label_set_text(s_vm_err, "Missing or invalid required fields");
+        return;
+    }
+    set_config_param_int("vpn_enabled", 1);
+    esp_restart();
+}
+
+static void build_vpn_manual(void)
+{
+    s_vm_err = NULL;
+
+    char addr[64], mtu[16], endpoint[80], allowed[64], ka[16];
+    const char *a = (vpn_address && vpn_address[0]) ? vpn_address : "";
+    if (strchr(a, '/') != NULL) strlcpy(addr, a, sizeof(addr));
+    else snprintf(addr, sizeof(addr), "%s/32", a);
+    snprintf(mtu, sizeof(mtu), "%ld", (long)vpn_mtu);
+    if (vpn_endpoint && vpn_endpoint[0]) {
+        if (strchr(vpn_endpoint, ':') != NULL) strlcpy(endpoint, vpn_endpoint, sizeof(endpoint));
+        else snprintf(endpoint, sizeof(endpoint), "%s:%ld", vpn_endpoint, (long)vpn_port);
+    } else {
+        endpoint[0] = '\0';
+    }
+    strlcpy(allowed, vpn_route_all ? "0.0.0.0/0" : "", sizeof(allowed));
+    snprintf(ka, sizeof(ka), "%ld", (long)vpn_keepalive);
+
+    lv_obj_t *c1 = mk_card(s_content, 0, 490);
+    mk_label(c1, "Interface", &lv_font_montserrat_32, lv_color_hex(0x00d9ff), 10, 8);
+    s_vm_priv = mk_field(c1, "Private key", vpn_private_key, true, 50);
+    s_vm_addr = mk_field(c1, "Address (IP/prefix)", addr, false, 150);
+    s_vm_dns = mk_field(c1, "DNS (optional)", vpn_dns, false, 250);
+    s_vm_mtu = mk_field(c1, "MTU", mtu, false, 350);
+
+    lv_obj_t *c2 = mk_card(s_content, 510, 590);
+    mk_label(c2, "Peer", &lv_font_montserrat_32, lv_color_hex(0x00d9ff), 10, 8);
+    s_vm_pub = mk_field(c2, "Public key", vpn_public_key, false, 50);
+    s_vm_psk = mk_field(c2, "Preshared key (optional)", vpn_preshared_key, true, 150);
+    s_vm_endpoint = mk_field(c2, "Endpoint (host:port)", endpoint, false, 250);
+    s_vm_allowed = mk_field(c2, "Allowed IPs", allowed, false, 350);
+    s_vm_ka = mk_field(c2, "Persistent keepalive", ka, false, 450);
+
+    lv_obj_t *save = lv_button_create(s_content);
+    lv_obj_set_size(save, 680, 90);
+    lv_obj_set_pos(save, 0, 1120);
+    lv_obj_set_style_bg_color(save, lv_color_hex(0x166534), 0);
+    lv_obj_set_style_radius(save, 20, 0);
+    lv_obj_add_event_cb(save, vpn_manual_save_cb, LV_EVENT_CLICKED, NULL);
+    lv_obj_t *sl = lv_label_create(save);
+    lv_label_set_text(sl, "Save VPN config");
+    lv_obj_set_style_text_font(sl, &lv_font_montserrat_28, 0);
+    lv_obj_set_style_text_color(sl, lv_color_white(), 0);
+    lv_obj_center(sl);
+
+    s_vm_err = mk_label(s_content, "", &lv_font_montserrat_20, lv_color_hex(0xff5252), 0, 1220);
+    lv_obj_set_width(s_vm_err, 680);
+    lv_obj_set_style_text_align(s_vm_err, LV_TEXT_ALIGN_CENTER, 0);
 }
 
 static void page_refresh(ui_page_t page)
@@ -1544,6 +1678,8 @@ static void page_refresh(ui_page_t page)
             build_firewall();
         } else if (page == PAGE_VPN) {
             build_vpn();
+        } else if (page == PAGE_VPN_MANUAL) {
+            build_vpn_manual();
         } else {
             build_placeholder(page);
         }
@@ -1555,7 +1691,7 @@ static void page_refresh(ui_page_t page)
 static void back_cb(lv_event_t *e)
 {
     (void)e;
-    page_refresh(PAGE_INDEX);
+    page_refresh(s_page == PAGE_VPN_MANUAL ? PAGE_VPN : PAGE_INDEX);
 }
 
 void tab5_ui_init(void)
