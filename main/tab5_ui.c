@@ -48,6 +48,7 @@ static lv_obj_t *s_icon;
 static lv_obj_t *v_ap_ssid, *v_ap_ip, *v_web, *v_clients, *v_uplink;
 static lv_obj_t *v_sta_ip, *v_vpn, *v_bytes, *v_uptime;
 static lv_obj_t *v_vpn_nav;
+static lv_obj_t *v_vpn_nav_btn;
 
 static void config_reboot_cb(lv_event_t *e);
 static void config_factory_cb(lv_event_t *e);
@@ -672,6 +673,7 @@ static void clear_index_ptrs(void)
 {
     v_ap_ssid = v_ap_ip = v_web = v_clients = v_uplink = NULL;
     v_vpn_nav = NULL;
+    v_vpn_nav_btn = NULL;
     v_sta_ip = v_vpn = v_bytes = v_uptime = NULL;
 }
 
@@ -730,6 +732,10 @@ static void index_refresh_cb(lv_timer_t *t)
     if (v_vpn_nav != NULL) {
         lv_label_set_text(v_vpn_nav, vpn_enabled ? "VPN (On)" : "VPN (Off)");
     }
+    if (v_vpn_nav_btn != NULL) {
+        lv_obj_set_style_bg_color(v_vpn_nav_btn,
+                                  vpn_enabled ? lv_color_hex(0x1f5f4a) : lv_color_hex(0x5e2a2a), 0);
+    }
 
     char s[16], r[16];
     format_bytes_human(get_sta_bytes_sent(), s, sizeof(s));
@@ -781,7 +787,10 @@ static void build_index(void)
     mk_nav_button(s_content, "Scan", PAGE_SCAN, lv_color_hex(0x145374), 237, 660);
     lv_obj_t *vpn_btn = mk_nav_button(s_content,
                                       vpn_enabled ? "VPN (On)" : "VPN (Off)",
-                                      PAGE_VPN, lv_color_hex(0x5e4a1f), 474, 660);
+                                      PAGE_VPN,
+                                      vpn_enabled ? lv_color_hex(0x1f5f4a) : lv_color_hex(0x5e2a2a),
+                                      474, 660);
+    v_vpn_nav_btn = vpn_btn;
     v_vpn_nav = lv_obj_get_child(vpn_btn, 0);
 }
 
