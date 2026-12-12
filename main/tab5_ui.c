@@ -428,8 +428,6 @@ static lv_obj_t *mk_card(lv_obj_t *parent, int y, int h)
 /* ---------- Setup ---------- */
 static lv_obj_t *s_ap_ssid_ta, *s_ap_pw_ta, *s_setup_err;
 static lv_obj_t *s_ap_open_sw, *s_ap_pw_box, *s_ap_show_cb;
-static char s_scan_ssid[33];
-static bool s_scan_ssid_set;
 
 static void add_switch_row(lv_obj_t *card, const char *text, bool on, lv_obj_t **out, int y)
 {
@@ -687,6 +685,90 @@ static void modal_confirm(const char *title, const char *text, const char *ok_te
 
 static void page_refresh(ui_page_t page);
 
+static lv_obj_t *s_upl_ssid_ta, *s_upl_pw_ta, *s_upl_err;
+
+static void uplink_save_cb(lv_event_t *e)
+{
+    (void)e;
+    const char *ssid_txt = lv_textarea_get_text(s_upl_ssid_ta);
+    const char *pw = lv_textarea_get_text(s_upl_pw_ta);
+
+    if (ssid_txt[0] == '\0') {
+        lv_label_set_text(s_upl_err, "SSID is required");
+        return;
+    }
+    if (pw[0] != '\0' && strlen(pw) < 8) {
+        lv_label_set_text(s_upl_err, "Password must be empty or at least 8 characters");
+        return;
+    }
+    set_config_param_str("ssid", ssid_txt);
+    set_config_param_str("passwd", pw);
+    esp_restart();
+}
+
+/* Small dialog with just the uplink credentials, opened from the scan list. */
+static void uplink_modal_open(const char *ssid)
+{
+    modal_close();
+    s_upl_ssid_ta = NULL;
+    s_upl_pw_ta = NULL;
+    s_upl_err = NULL;
+
+    s_modal = lv_obj_create(lv_layer_top());
+    lv_obj_set_size(s_modal, 720, 1280);
+    lv_obj_set_pos(s_modal, 0, 0);
+    lv_obj_set_style_bg_color(s_modal, lv_color_black(), 0);
+    lv_obj_set_style_bg_opa(s_modal, LV_OPA_60, 0);
+    lv_obj_set_style_border_width(s_modal, 0, 0);
+    lv_obj_set_style_radius(s_modal, 0, 0);
+    lv_obj_set_style_pad_all(s_modal, 0, 0);
+    lv_obj_clear_flag(s_modal, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_add_event_cb(s_modal, modal_cancel_cb, LV_EVENT_CLICKED, NULL);
+
+    lv_obj_t *card = lv_obj_create(s_modal);
+    lv_obj_set_size(card, 660, 520);
+    lv_obj_center(card);
+    lv_obj_set_style_bg_color(card, lv_color_hex(0x1f2a44), 0);
+    lv_obj_set_style_bg_opa(card, LV_OPA_COVER, 0);
+    lv_obj_set_style_radius(card, 20, 0);
+    lv_obj_set_style_border_width(card, 2, 0);
+    lv_obj_set_style_border_color(card, lv_color_hex(0x00d9ff), 0);
+    lv_obj_set_style_pad_all(card, 0, 0);
+    lv_obj_clear_flag(card, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_add_event_cb(card, modal_card_cb, LV_EVENT_CLICKED, NULL);
+
+    mk_label(card, "Uplink", &lv_font_montserrat_32, lv_color_hex(0x00d9ff), 10, 8);
+    s_upl_ssid_ta = mk_field(card, "SSID", ssid, false, 60);
+    s_upl_pw_ta = mk_field(card, "Password", passwd, true, 160);
+
+    s_upl_err = mk_label(card, "", &lv_font_montserrat_20, lv_color_hex(0xff5252), 10, 272);
+    lv_obj_set_width(s_upl_err, 620);
+
+    lv_obj_t *cancel = lv_button_create(card);
+    lv_obj_set_size(cancel, 300, 84);
+    lv_obj_set_pos(cancel, 10, 330);
+    lv_obj_set_style_bg_color(cancel, lv_color_hex(0x374151), 0);
+    lv_obj_set_style_radius(cancel, 16, 0);
+    lv_obj_add_event_cb(cancel, modal_cancel_cb, LV_EVENT_CLICKED, NULL);
+    lv_obj_t *cl = lv_label_create(cancel);
+    lv_label_set_text(cl, "Cancel");
+    lv_obj_set_style_text_font(cl, &lv_font_montserrat_24, 0);
+    lv_obj_set_style_text_color(cl, lv_color_white(), 0);
+    lv_obj_center(cl);
+
+    lv_obj_t *save = lv_button_create(card);
+    lv_obj_set_size(save, 300, 84);
+    lv_obj_set_pos(save, 330, 330);
+    lv_obj_set_style_bg_color(save, lv_color_hex(0x166534), 0);
+    lv_obj_set_style_radius(save, 16, 0);
+    lv_obj_add_event_cb(save, uplink_save_cb, LV_EVENT_CLICKED, NULL);
+    lv_obj_t *sl = lv_label_create(save);
+    lv_label_set_text(sl, "Save & Reboot");
+    lv_obj_set_style_text_font(sl, &lv_font_montserrat_24, 0);
+    lv_obj_set_style_text_color(sl, lv_color_white(), 0);
+    lv_obj_center(sl);
+}
+
 static void nav_cb(lv_event_t *e)
 {
     ui_page_t p = (ui_page_t)(uintptr_t)lv_event_get_user_data(e);
@@ -907,9 +989,7 @@ static void scan_ap_cb(lv_event_t *e)
     if (ssid_txt == NULL) {
         return;
     }
-    strlcpy(s_scan_ssid, ssid_txt, sizeof(s_scan_ssid));
-    s_scan_ssid_set = true;
-    page_refresh(PAGE_SETUP);
+    uplink_modal_open(ssid_txt);
 }
 
 static void scan_task(void *arg)
