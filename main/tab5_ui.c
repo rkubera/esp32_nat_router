@@ -1811,6 +1811,10 @@ void tab5_ui_start(void)
     lv_obj_set_pos(s_icon, 12, 20);
     lv_obj_set_style_bg_color(s_icon, lv_color_hex(0x1f2a44), 0);
     lv_obj_set_style_radius(s_icon, 18, 0);
+    /* No padding/border so the 70x70 antenna container matches the button
+     * exactly and the glyph stays centred like the original label. */
+    lv_obj_set_style_pad_all(s_icon, 0, 0);
+    lv_obj_set_style_border_width(s_icon, 0, 0);
     antenna_init(s_icon);
 
     s_title_row = lv_obj_create(bar);
