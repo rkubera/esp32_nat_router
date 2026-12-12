@@ -28,6 +28,8 @@
 
 static const char *TAG = "tab5_power";
 static i2c_master_dev_handle_t s_ina;
+static int s_soc = -1;    /* last state of charge measured on battery */
+static int s_idle_ticks = 0; /* USB present but no charge current */
 
 static bool ina_write16(uint8_t reg, uint16_t val)
 {
@@ -75,6 +77,14 @@ void tab5_power_init(void)
     ESP_LOGI(TAG, "INA226 ready");
 }
 
+static int soc_from_voltage(float v)
+{
+    float pct = (v - 6.0f) / (8.23f - 6.0f) * 100.0f;
+    if (pct < 0.0f) pct = 0.0f;
+    if (pct > 100.0f) pct = 100.0f;
+    return (int)(pct + 0.5f);
+}
+
 void tab5_power_read(tab5_power_state_t *st)
 {
     memset(st, 0, sizeof(*st));
@@ -91,16 +101,42 @@ void tab5_power_read(tab5_power_state_t *st)
     st->current = (float)(int16_t)cur_raw * 0.0003f;
     st->usb = bsp_usb_c_detect();
 
-    float pct = (st->voltage - 6.0f) / (8.23f - 6.0f) * 100.0f;
-    if (pct < 0.0f) pct = 0.0f;
-    if (pct > 100.0f) pct = 100.0f;
-    st->percent = (int)(pct + 0.5f);
+    /* While charging the charger holds the rail above the pack's resting
+     * voltage, so deriving the SoC from it would make the gauge jump when
+     * USB is plugged in. Keep the last on-battery value while current flows
+     * into the pack; once the charge current stops (USB still present) the
+     * pack is full, so latch 100%. */
+    bool charging = st->current < -0.05f;
+    bool external = st->usb || charging;
+    if (external) {
+        if (charging) {
+            if (s_soc < 0) {
+                s_soc = soc_from_voltage(st->voltage - 0.35f);
+            }
+            s_idle_ticks = 0;
+        } else if (++s_idle_ticks >= 3) {
+            s_soc = 100;   /* charger finished: USB present, no current */
+        }
+    } else {
+        s_idle_ticks = 0;
+        s_soc = soc_from_voltage(st->voltage);
+    }
+    st->usb = external;
+    st->percent = s_soc;
     st->valid = true;
 }
 
 #else
 
 void tab5_power_init(void) {}
+static int soc_from_voltage(float v)
+{
+    float pct = (v - 6.0f) / (8.23f - 6.0f) * 100.0f;
+    if (pct < 0.0f) pct = 0.0f;
+    if (pct > 100.0f) pct = 100.0f;
+    return (int)(pct + 0.5f);
+}
+
 void tab5_power_read(tab5_power_state_t *st) { memset(st, 0, sizeof(*st)); }
 
 #endif
