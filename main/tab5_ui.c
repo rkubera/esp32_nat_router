@@ -488,11 +488,11 @@ static void antenna_init(lv_obj_t *parent)
     lv_obj_set_style_text_color(blue, lv_color_hex(0x00d9ff), 0);
     lv_obj_center(blue);
 
-    static lv_point_precise_t slash_pts[2] = {{13, 11}, {57, 61}};
+    static lv_point_precise_t slash_pts[2] = {{21, 25}, {49, 47}};
     s_ant_slash = lv_line_create(root);
     lv_line_set_points(s_ant_slash, slash_pts, 2);
     lv_obj_set_style_line_width(s_ant_slash, 5, 0);
-    lv_obj_set_style_line_color(s_ant_slash, lv_color_hex(0xff5252), 0);
+    lv_obj_set_style_line_color(s_ant_slash, lv_color_white(), 0);
     lv_obj_set_style_line_rounded(s_ant_slash, true, 0);
     lv_obj_add_flag(s_ant_slash, LV_OBJ_FLAG_HIDDEN);
 }
