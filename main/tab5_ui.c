@@ -778,6 +778,8 @@ static void build_placeholder(ui_page_t page)
 /* ---------- Configuration: AP settings ---------- */
 static lv_obj_t *s_cfg_ap_ssid, *s_cfg_ap_pw, *s_cfg_ap_ip, *s_cfg_hostname, *s_cfg_dns;
 static lv_obj_t *s_cfg_hidden, *s_cfg_nat, *s_cfg_ap_enabled, *s_cfg_err;
+static lv_obj_t *s_cfg_ap_open;
+static lv_obj_t *s_cfg_sta_ssid, *s_cfg_sta_pw, *s_cfg_sta_ip, *s_cfg_sta_mask, *s_cfg_sta_gw;
 
 static void add_switch_row(lv_obj_t *card, const char *text, bool on, lv_obj_t **out, int y)
 {
@@ -799,7 +801,17 @@ static void config_save_cb(lv_event_t *e)
     const char *ap_ip_txt = lv_textarea_get_text(s_cfg_ap_ip);
     const char *host = lv_textarea_get_text(s_cfg_hostname);
     const char *dns = lv_textarea_get_text(s_cfg_dns);
+    bool ap_open = lv_obj_has_state(s_cfg_ap_open, LV_STATE_CHECKED);
 
+    const char *sta_ssid = lv_textarea_get_text(s_cfg_sta_ssid);
+    const char *sta_pw = lv_textarea_get_text(s_cfg_sta_pw);
+    const char *sta_ip = lv_textarea_get_text(s_cfg_sta_ip);
+    const char *sta_mask = lv_textarea_get_text(s_cfg_sta_mask);
+    const char *sta_gw = lv_textarea_get_text(s_cfg_sta_gw);
+
+    if (ap_open) {
+        ap_pw = "";
+    }
     if (strlen(ap_pw) > 0 && strlen(ap_pw) < 8) {
         lv_label_set_text(s_cfg_err, "AP password must be empty or at least 8 characters");
         return;
@@ -812,6 +824,17 @@ static void config_save_cb(lv_event_t *e)
         lv_label_set_text(s_cfg_err, "Invalid DNS address");
         return;
     }
+    if (strlen(sta_pw) > 0 && strlen(sta_pw) < 8) {
+        lv_label_set_text(s_cfg_err, "Uplink password must be empty or at least 8 characters");
+        return;
+    }
+    if (sta_ip[0] != '\0') {
+        if (esp_ip4addr_aton(sta_ip) == 0 || esp_ip4addr_aton(sta_mask) == 0 ||
+            esp_ip4addr_aton(sta_gw) == 0) {
+            lv_label_set_text(s_cfg_err, "Fill valid static IP, subnet mask and gateway");
+            return;
+        }
+    }
 
     set_config_param_str("ap_ssid", ap_ssid_txt);
     set_config_param_str("ap_passwd", ap_pw);
@@ -821,6 +844,18 @@ static void config_save_cb(lv_event_t *e)
     set_config_param_int("ap_hidden", lv_obj_has_state(s_cfg_hidden, LV_STATE_CHECKED) ? 1 : 0);
     set_config_param_int("ap_nat", lv_obj_has_state(s_cfg_nat, LV_STATE_CHECKED) ? 1 : 0);
     set_config_param_int("ap_disabled", lv_obj_has_state(s_cfg_ap_enabled, LV_STATE_CHECKED) ? 0 : 1);
+
+    set_config_param_str("ssid", sta_ssid);
+    set_config_param_str("passwd", sta_pw);
+    if (sta_ip[0] != '\0') {
+        set_config_param_str("static_ip", sta_ip);
+        set_config_param_str("subnet_mask", sta_mask);
+        set_config_param_str("gateway_addr", sta_gw);
+    } else {
+        set_config_param_str("static_ip", "");
+        set_config_param_str("subnet_mask", "");
+        set_config_param_str("gateway_addr", "");
+    }
     esp_restart();
 }
 
@@ -861,23 +896,36 @@ static void build_config(void)
         snprintf(ap_ip_str, sizeof(ap_ip_str), IPSTR, IP2STR(&a));
     }
 
-    lv_obj_t *c1 = mk_card(s_content, 0, 620);
+    lv_obj_t *c1 = mk_card(s_content, 0, 640);
     mk_label(c1, "Access Point", &lv_font_montserrat_32, lv_color_hex(0x00d9ff), 10, 8);
     s_cfg_ap_ssid = mk_field(c1, "SSID", ap_ssid, false, 58);
     s_cfg_ap_pw = mk_field(c1, "Password", ap_passwd, true, 158);
     s_cfg_ap_ip = mk_field(c1, "AP IP address", ap_ip_str, false, 258);
     s_cfg_hostname = mk_field(c1, "Hostname", hostname, false, 358);
     s_cfg_dns = mk_field(c1, "DNS server (optional)", ap_dns, false, 458);
+    add_switch_row(c1, "Open network (no password)",
+                   ap_passwd == NULL || ap_passwd[0] == '\0', &s_cfg_ap_open, 558);
 
-    lv_obj_t *c2 = mk_card(s_content, 632, 300);
+    lv_obj_t *c2 = mk_card(s_content, 652, 300);
     mk_label(c2, "Options", &lv_font_montserrat_32, lv_color_hex(0x00d9ff), 10, 8);
     add_switch_row(c2, "Hide SSID", ap_ssid_hidden != 0, &s_cfg_hidden, 50);
     add_switch_row(c2, "Enable NAT", ap_nat_enabled != 0, &s_cfg_nat, 120);
     add_switch_row(c2, "AP enabled", !ap_disabled, &s_cfg_ap_enabled, 190);
 
+    lv_obj_t *csta = mk_card(s_content, 964, 600);
+    mk_label(csta, "Uplink (Station)", &lv_font_montserrat_32, lv_color_hex(0x00d9ff), 10, 8);
+    s_cfg_sta_ssid = mk_field(csta, "SSID", ssid, false, 58);
+    s_cfg_sta_pw = mk_field(csta, "Password", passwd, true, 158);
+    s_cfg_sta_ip = mk_field(csta, "Static IP (optional)", static_ip, false, 258);
+    s_cfg_sta_mask = mk_field(csta, "Subnet mask", subnet_mask, false, 358);
+    s_cfg_sta_gw = mk_field(csta, "Gateway", gateway_addr, false, 458);
+    lv_obj_t *stahint = mk_label(csta, "Leave Static IP empty to use DHCP.",
+                                 &lv_font_montserrat_20, lv_color_hex(0x8a93a6), 10, 558);
+    lv_obj_set_width(stahint, 640);
+
     lv_obj_t *save_btn = lv_button_create(s_content);
     lv_obj_set_size(save_btn, 680, 90);
-    lv_obj_set_pos(save_btn, 0, 930);
+    lv_obj_set_pos(save_btn, 0, 1580);
     lv_obj_set_style_bg_color(save_btn, lv_color_hex(0x166534), 0);
     lv_obj_set_style_radius(save_btn, 20, 0);
     lv_obj_add_event_cb(save_btn, config_save_cb, LV_EVENT_CLICKED, NULL);
@@ -887,11 +935,11 @@ static void build_config(void)
     lv_obj_set_style_text_color(sv, lv_color_white(), 0);
     lv_obj_center(sv);
 
-    s_cfg_err = mk_label(s_content, "", &lv_font_montserrat_20, lv_color_hex(0xff5252), 0, 1010);
+    s_cfg_err = mk_label(s_content, "", &lv_font_montserrat_20, lv_color_hex(0xff5252), 0, 1680);
     lv_obj_set_width(s_cfg_err, 680);
     lv_obj_set_style_text_align(s_cfg_err, LV_TEXT_ALIGN_CENTER, 0);
 
-    lv_obj_t *c3 = mk_card(s_content, 1090, 300);
+    lv_obj_t *c3 = mk_card(s_content, 1750, 300);
     mk_label(c3, "Device", &lv_font_montserrat_32, lv_color_hex(0x00d9ff), 10, 8);
     lv_obj_t *rb = lv_button_create(c3);
     lv_obj_set_size(rb, 320, 80);
