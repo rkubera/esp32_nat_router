@@ -165,6 +165,27 @@ if old in text:
     text = text.replace(old, new, 1)
     print("patched packet buffer alloc", flush=True)
 
+# 2f. Free the packet buffer if the stream packet does not fit.
+old = (
+    "\t\tpacket_size = len + offset;\n"
+    "\t\tif (packet_size > buf_len) {\n"
+    "\t\t\tESP_LOGE(TAG, \"packet size too big for remaining stream data\");\n"
+    "\t\t\treturn ESP_FAIL;\n"
+    "\t\t}\n"
+)
+new = (
+    "\t\tpacket_size = len + offset;\n"
+    "\t\tif (packet_size > buf_len) {\n"
+    "\t\t\tESP_LOGE(TAG, \"packet size too big for remaining stream data\");\n"
+    "\t\t\tsdio_buffer_free(pkt_rxbuff);\n"
+    "\t\t\tpkt_rxbuff = NULL;\n"
+    "\t\t\treturn ESP_FAIL;\n"
+    "\t\t}\n"
+)
+if old in text:
+    text = text.replace(old, new, 1)
+    print("patched stream packet leak", flush=True)
+
 # 3. sdio_write_task stale handle: reset tx_needed for every dequeued msg.
 old = (
     "\t\tif (g_h.funcs->_h_dequeue_item(to_slave_queue[PRIO_Q_SERIAL], &buf_handle, 0))\n"
@@ -203,6 +224,33 @@ if old in text:
 
 if sdio.exists():
     sdio.write_text(text)
+
+# 3b. rpc_wifi_ap_get_sta_list lives in rpc_wrap.c, not sdio_drv.c.
+rpcw = root / "managed_components/espressif__esp_hosted/host/drivers/rpc/wrap/rpc_wrap.c"
+rpc_text = rpcw.read_text() if rpcw.exists() else ""
+
+old = (
+    "\tsta->num = resp->u.wifi_ap_sta_list.num;\n"
+    "\n"
+    "\treturn rpc_rsp_callback(resp);\n"
+)
+new = (
+    "\t/* resp is NULL after an RPC timeout; do not dereference it. */\n"
+    "\tif (resp && resp->resp_event_status == SUCCESS)\n"
+    "\t\tsta->num = resp->u.wifi_ap_sta_list.num;\n"
+    "\telse\n"
+    "\t\tsta->num = 0;\n"
+    "\n"
+    "\treturn rpc_rsp_callback(resp);\n"
+)
+if old in rpc_text:
+    rpc_text = rpc_text.replace(old, new, 1)
+    print("patched sta list NULL guard (rpc)", flush=True)
+elif "do not dereference it" not in rpc_text:
+    pass
+
+if rpcw.exists():
+    rpcw.write_text(rpc_text)
 
 # 4. TX allocation failure must not assert (mempool OOM under load).
 tdrv_text = tdrv.read_text() if tdrv.exists() else ""
