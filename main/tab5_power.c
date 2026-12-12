@@ -8,6 +8,7 @@
  *
  * SPDX-License-Identifier: MIT
  */
+#include "sdkconfig.h"
 #include "tab5_power.h"
 
 #if CONFIG_IDF_TARGET_ESP32P4

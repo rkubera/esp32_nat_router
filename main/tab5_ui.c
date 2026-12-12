@@ -35,6 +35,7 @@ static ui_page_t s_page = PAGE_INDEX;
 static lv_obj_t *s_content;
 static lv_obj_t *s_title;
 static lv_obj_t *s_back;
+static lv_obj_t *s_title_row;
 
 /* Live Index values */
 static lv_obj_t *v_ap_ssid, *v_ap_ip, *v_clients, *v_uplink;
@@ -232,6 +233,9 @@ static void page_refresh(ui_page_t page)
     clear_index_ptrs();
     s_page = page;
     lv_label_set_text(s_title, page_title(page));
+    if (s_title_row) {
+        lv_obj_align(s_title_row, LV_ALIGN_CENTER, 0, 0);
+    }
     if (page == PAGE_INDEX) {
         lv_obj_add_flag(s_back, LV_OBJ_FLAG_HIDDEN);
         build_index();
@@ -281,17 +285,18 @@ void tab5_ui_start(void)
     lv_obj_set_style_bg_opa(scr, LV_OPA_COVER, 0);
 
     lv_obj_t *bar = lv_obj_create(scr);
-    lv_obj_set_size(bar, 720, 100);
+    lv_obj_set_size(bar, 720, 110);
     lv_obj_set_pos(bar, 0, 0);
     lv_obj_set_style_bg_color(bar, lv_color_hex(0x111827), 0);
     lv_obj_set_style_bg_opa(bar, LV_OPA_COVER, 0);
     lv_obj_set_style_border_width(bar, 0, 0);
     lv_obj_set_style_radius(bar, 0, 0);
+    lv_obj_set_style_pad_all(bar, 0, 0);
     lv_obj_clear_flag(bar, LV_OBJ_FLAG_SCROLLABLE);
 
     s_back = lv_button_create(bar);
     lv_obj_set_size(s_back, 70, 70);
-    lv_obj_set_pos(s_back, 12, 15);
+    lv_obj_set_pos(s_back, 12, 20);
     lv_obj_set_style_bg_color(s_back, lv_color_hex(0x1f2a44), 0);
     lv_obj_set_style_radius(s_back, 18, 0);
     lv_obj_add_event_cb(s_back, back_cb, LV_EVENT_CLICKED, NULL);
@@ -301,12 +306,25 @@ void tab5_ui_start(void)
     lv_obj_set_style_text_color(bl, lv_color_white(), 0);
     lv_obj_center(bl);
 
-    s_title = mk_label(bar, "ESP32 NAT Router", &lv_font_montserrat_28,
-                       lv_color_hex(0x00d9ff), 100, 28);
+    /* Centered icon + title group. */
+    s_title_row = lv_obj_create(bar);
+    lv_obj_set_size(s_title_row, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
+    lv_obj_set_style_bg_opa(s_title_row, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_border_width(s_title_row, 0, 0);
+    lv_obj_set_style_pad_all(s_title_row, 0, 0);
+    lv_obj_set_style_pad_column(s_title_row, 10, 0);
+    lv_obj_set_flex_flow(s_title_row, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(s_title_row, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_align(s_title_row, LV_ALIGN_CENTER, 0, 0);
+
+    mk_label(s_title_row, LV_SYMBOL_WIFI, &lv_font_montserrat_32,
+             lv_color_hex(0x00d9ff), 0, 0);
+    s_title = mk_label(s_title_row, "ESP32 NAT Router", &lv_font_montserrat_28,
+                       lv_color_hex(0x00d9ff), 0, 0);
 
     s_content = lv_obj_create(scr);
-    lv_obj_set_size(s_content, 720, 1150);
-    lv_obj_set_pos(s_content, 0, 110);
+    lv_obj_set_size(s_content, 720, 1140);
+    lv_obj_set_pos(s_content, 0, 120);
     lv_obj_set_style_bg_opa(s_content, LV_OPA_TRANSP, 0);
     lv_obj_set_style_border_width(s_content, 0, 0);
     lv_obj_set_style_pad_all(s_content, 20, 0);
