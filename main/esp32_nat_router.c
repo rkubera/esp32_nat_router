@@ -992,7 +992,7 @@ void eth_init(const char* static_ip, const char* subnet_mask, const char* gatewa
     ESP_LOGI(TAG, "Ethernet-to-WiFi NAT Router initialized");
 }
 #else
-void wifi_init(const uint8_t* mac, const char* ssid, const char* ent_username, const char* ent_identity, const char* passwd, const char* static_ip, const char* subnet_mask, const char* gateway_addr, const uint8_t* ap_mac, const char* ap_ssid, const char* ap_passwd, const char* ap_ip)
+void router_wifi_init(const uint8_t* mac, const char* ssid, const char* ent_username, const char* ent_identity, const char* passwd, const char* static_ip, const char* subnet_mask, const char* gateway_addr, const uint8_t* ap_mac, const char* ap_ssid, const char* ap_passwd, const char* ap_ip)
 {
     esp_netif_dns_info_t dnsserver;
     // esp_netif_dns_info_t dnsinfo;
@@ -1084,6 +1084,12 @@ void wifi_init(const uint8_t* mac, const char* ssid, const char* ent_username, c
         }
         ESP_ERROR_CHECK(esp_wifi_set_config(ESP_IF_WIFI_STA, &wifi_config) );
         if(strlen(ent_username) != 0) {
+#if CONFIG_IDF_TARGET_ESP32P4
+            /* The Tab5 radio runs on the ESP32-C6 through ESP-Hosted 1.4.x,
+             * which does not expose the EAP client API yet. Keep the stored
+             * config for other targets but refuse to start enterprise mode. */
+            ESP_LOGW(TAG, "WPA2-Enterprise is not supported on ESP32-P4/ESP-Hosted 1.4.x");
+#else
             ESP_LOGI(TAG, "STA enterprise connection");
             if(strlen(ent_identity) != 0) {
                 esp_eap_client_set_identity((uint8_t *)ent_identity, strlen(ent_identity));
@@ -1111,6 +1117,7 @@ void wifi_init(const uint8_t* mac, const char* ssid, const char* ent_username, c
             }
 
             esp_wifi_sta_enterprise_enable();
+#endif /* !CONFIG_IDF_TARGET_ESP32P4 */
         }
 
         if (mac != NULL) {
@@ -1613,7 +1620,7 @@ void app_main(void)
 #if CONFIG_ETH_UPLINK
     eth_init(static_ip, subnet_mask, gateway_addr, ap_mac, ap_ssid, ap_passwd, ap_ip);
 #else
-    wifi_init(mac, ssid, ent_username, ent_identity, passwd, static_ip, subnet_mask, gateway_addr, ap_mac, ap_ssid, ap_passwd, ap_ip);
+    router_wifi_init(mac, ssid, ent_username, ent_identity, passwd, static_ip, subnet_mask, gateway_addr, ap_mac, ap_ssid, ap_passwd, ap_ip);
 #endif
 
     // Initialise addressable LED strip (if configured)

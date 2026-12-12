@@ -14,3 +14,10 @@ dependencies.lock
 sdkconfig.old
 !sdkconfig.defaults
 !sdkconfig.defaults.*
+
+# Tab5 bring-up sub-project
+tab5_bringup/build/
+tab5_bringup/sdkconfig
+tab5_bringup/sdkconfig.tab5_bringup
+tab5_bringup/managed_components/
+tab5_bringup/dependencies.lock

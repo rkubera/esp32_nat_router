@@ -1,6 +1,16 @@
 dependencies:
   esp_wireguard:
     git: https://github.com/martin-ger/esp_wireguard_idf_5.5.x.git
+  # M5Stack Tab5: radio on the ESP32-C6, router/lwIP on the ESP32-P4.
+  # Pinned to the C6 factory firmware (1.4.1) shipped with the Tab5.
+  espressif/esp_hosted:
+    version: "1.4.0"
+    rules:
+      - if: "target in [esp32p4]"
+  espressif/esp_wifi_remote:
+    version: "0.8.5"
+    rules:
+      - if: "target in [esp32p4]"
   espressif/led_strip: '*'
   espressif/mdns:
     version: '*'
