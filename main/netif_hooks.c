@@ -331,10 +331,10 @@ void reset_sta_byte_counts(void) {
 }
 
 void resync_connect_count(void) {
-    wifi_sta_list_t sta_list;
-    if (esp_wifi_ap_get_sta_list(&sta_list) == ESP_OK) {
-        connect_count = sta_list.num;
-    }
+    /* connect_count is maintained by the AP station connect/disconnect
+     * events. Do not poll esp_wifi_ap_get_sta_list() over RPC: the C6
+     * control task can block on it under load and then every later RPC
+     * (including DHCP and UI status) times out. */
 }
 
 // Uptime functions

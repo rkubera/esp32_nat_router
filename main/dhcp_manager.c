@@ -256,49 +256,28 @@ int get_connected_clients(connected_client_t *clients, int max_clients) {
         return 0;
     }
 
-    // Get list of connected WiFi stations
-    wifi_sta_list_t sta_list;
-    esp_err_t err = esp_wifi_ap_get_sta_list(&sta_list);
-    if (err != ESP_OK) {
-        ESP_LOGW(TAG, "Failed to get station list: %s", esp_err_to_name(err));
-        return 0;
-    }
-
-    // Get DHCP lease information (static to avoid stack overflow)
-    #define MAX_DHCP_LEASES 8  // ESP32 AP supports max 8 connections
+    /* Use the DHCP leases instead of the esp_wifi_ap_get_sta_list() RPC.
+     * That RPC is what wedges the C6 control path under load. */
+    #define MAX_DHCP_LEASES 8
     static dhcp_lease_info_t leases[MAX_DHCP_LEASES];
     int lease_count = dhcps_get_active_leases(leases, MAX_DHCP_LEASES);
 
     int count = 0;
-    for (int i = 0; i < sta_list.num && count < max_clients; i++) {
-        wifi_sta_info_t *sta = &sta_list.sta[i];
-
-        // Copy MAC address
-        memcpy(clients[count].mac, sta->mac, 6);
-        clients[count].ip = 0;
-        clients[count].has_ip = false;
+    for (int i = 0; i < lease_count && count < max_clients; i++) {
+        memcpy(clients[count].mac, leases[i].mac, 6);
+        clients[count].ip = leases[i].ip;
+        clients[count].has_ip = true;
         clients[count].name[0] = '\0';
 
-        // Look up IP address and hostname in DHCP leases
-        for (int j = 0; j < lease_count; j++) {
-            if (memcmp(leases[j].mac, sta->mac, 6) == 0) {
-                clients[count].ip = leases[j].ip;
-                clients[count].has_ip = true;
-                // Use DHCP hostname if provided by client
-                if (leases[j].hostname[0] != '\0') {
-                    strncpy(clients[count].name, leases[j].hostname,
-                            DHCP_RESERVATION_NAME_LEN - 1);
-                    clients[count].name[DHCP_RESERVATION_NAME_LEN - 1] = '\0';
-                }
-                break;
-            }
+        if (leases[i].hostname[0] != '\0') {
+            strncpy(clients[count].name, leases[i].hostname,
+                    DHCP_RESERVATION_NAME_LEN - 1);
+            clients[count].name[DHCP_RESERVATION_NAME_LEN - 1] = '\0';
         }
 
-        // Look up device name in DHCP reservations (overrides DHCP hostname)
         for (int j = 0; j < MAX_DHCP_RESERVATIONS; j++) {
             if (dhcp_reservations[j].valid &&
-                memcmp(dhcp_reservations[j].mac, sta->mac, 6) == 0) {
-                // Reservation name takes priority over DHCP hostname
+                memcmp(dhcp_reservations[j].mac, leases[i].mac, 6) == 0) {
                 if (dhcp_reservations[j].name[0] != '\0') {
                     strncpy(clients[count].name, dhcp_reservations[j].name,
                             DHCP_RESERVATION_NAME_LEN - 1);
