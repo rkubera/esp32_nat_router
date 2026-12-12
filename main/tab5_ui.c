@@ -58,9 +58,11 @@ static lv_obj_t *s_bat_fill, *s_bat_bolt, *s_bat_pct, *s_bat_body;
 static bool s_bat_fill_anim;
 static int s_idle_battery_s;   /* seconds on battery with no AP client */
 static lv_indev_t *s_indev;
-static bool s_screen_off;
-static uint32_t s_screen_idle_ms;
-#define SCREEN_IDLE_MS 60000
+static volatile bool s_screen_off;
+static volatile bool s_screen_dim;
+static volatile uint32_t s_screen_idle_ms;
+#define SCREEN_DIM_MS  10000
+#define SCREEN_OFF_MS  15000
 
 static void config_reboot_cb(lv_event_t *e);
 static void config_factory_cb(lv_event_t *e);
@@ -546,35 +548,37 @@ static void battery_fill_anim_start(void)
     lv_anim_start(&a);
 }
 
+static void screen_touch_enable(bool en)
+{
+    /* lv_indev_enable() touches LVGL state; the port mutex is recursive, so
+     * this is safe from the LVGL task as well. */
+    bsp_display_lock(0);
+    if (s_indev != NULL) {
+        lv_indev_enable(s_indev, en);
+    }
+    bsp_display_unlock();
+}
+
 static void screen_off(void)
 {
     if (s_screen_off) {
         return;
     }
     s_screen_off = true;
+    s_screen_dim = false;
     s_screen_idle_ms = 0;
     bsp_display_backlight_off();
-    if (s_indev != NULL) {
-        lv_indev_enable(s_indev, false);
-    }
-    /* Arm the accelerometer any-motion interrupt for tap-to-wake. */
-    if (accel_gyro_bmi270_motion_irq()) {
-        accel_gyro_bmi270_clear_irq_int();
-    }
+    screen_touch_enable(false);
     ESP_LOGI(TAG, "screen off (idle)");
 }
 
 static void screen_on(void)
 {
-    if (!s_screen_off) {
-        return;
-    }
     s_screen_off = false;
+    s_screen_dim = false;
     s_screen_idle_ms = 0;
     bsp_display_backlight_on();
-    if (s_indev != NULL) {
-        lv_indev_enable(s_indev, true);
-    }
+    screen_touch_enable(true);
     ESP_LOGI(TAG, "screen on (tap)");
 }
 
@@ -582,24 +586,15 @@ static void screen_timer_cb(lv_timer_t *t)
 {
     (void)t;
     if (s_screen_off) {
-        if (accel_gyro_bmi270_check_irq()) {
-            accel_gyro_bmi270_clear_irq_int();
-            screen_on();
-            return;
-        }
-        /* Fallback: a knock makes |a| deviate far from 1 g (8192 LSB). */
-        struct bmi2_sens_data d;
-        accel_gyro_bmi270_get_data(&d);
-        float mag = sqrtf((float)d.acc.x * d.acc.x + (float)d.acc.y * d.acc.y +
-                          (float)d.acc.z * d.acc.z);
-        if (mag > 0.0f && (mag < 5500.0f || mag > 11500.0f)) {
-            accel_gyro_bmi270_clear_irq_int();
-            screen_on();
-        }
-        return;
+        return;   /* wake-up is handled by the IMU task */
     }
     s_screen_idle_ms += 100;
-    if (s_screen_idle_ms >= SCREEN_IDLE_MS) {
+    if (!s_screen_dim && s_screen_idle_ms >= SCREEN_DIM_MS) {
+        s_screen_dim = true;
+        bsp_display_brightness_set(20);
+        ESP_LOGI(TAG, "screen dim");
+    }
+    if (s_screen_idle_ms >= SCREEN_OFF_MS) {
         screen_off();
     }
 }
@@ -608,6 +603,48 @@ static void screen_activity_cb(lv_event_t *e)
 {
     (void)e;
     s_screen_idle_ms = 0;
+    if (s_screen_dim) {
+        s_screen_dim = false;
+        bsp_display_brightness_set(100);
+    }
+}
+
+/* Accelerometer polling lives in its own task: the BMI270 config calls use a
+ * fair amount of stack and must not run on the LVGL task. */
+static void imu_wake_task(void *arg)
+{
+    (void)arg;
+    bool was_off = false;
+    bool armed = false;
+    for (;;) {
+        vTaskDelay(pdMS_TO_TICKS(100));
+        if (!s_screen_off) {
+            was_off = false;
+            armed = false;
+            continue;
+        }
+        if (!was_off || !armed) {
+            was_off = true;
+            if (accel_gyro_bmi270_motion_irq()) {
+                accel_gyro_bmi270_clear_irq_int();
+                armed = true;
+            }
+        }
+        bool wake = accel_gyro_bmi270_check_irq();
+        if (!wake) {
+            /* A knock makes |a| deviate far from 1 g (8192 LSB). */
+            struct bmi2_sens_data d;
+            accel_gyro_bmi270_get_data(&d);
+            float mag = sqrtf((float)d.acc.x * d.acc.x + (float)d.acc.y * d.acc.y +
+                              (float)d.acc.z * d.acc.z);
+            wake = mag > 0.0f && (mag < 5500.0f || mag > 11500.0f);
+        }
+        if (wake) {
+            accel_gyro_bmi270_clear_irq_int();
+            armed = false;
+            screen_on();
+        }
+    }
 }
 
 static void battery_refresh_cb(lv_timer_t *t)
@@ -2051,6 +2088,7 @@ void tab5_ui_start(void)
         lv_indev_add_event_cb(s_indev, screen_activity_cb, LV_EVENT_PRESSED, NULL);
     }
     lv_timer_create(screen_timer_cb, 100, NULL);
+    xTaskCreate(imu_wake_task, "imu_wake", 8192, NULL, 3, NULL);
 
     s_content = lv_obj_create(scr);
     lv_obj_set_size(s_content, 720, 1140);
