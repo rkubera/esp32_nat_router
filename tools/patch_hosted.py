@@ -222,10 +222,52 @@ if old in text:
     text = text.replace(old, new, 1)
     print("patched tx_needed stale handle", flush=True)
 
+# 5. Never sleep forever on a missed SDIO NEW_PACKET edge. If the host
+#    stops reading, the slave's to-host queue fills and its Wi-Fi task
+#    blocks on xQueueSend(portMAX_DELAY), so the AP disappears for good.
+old = (
+    "\t\t// wait for sdio interrupt from slave\n"
+    "\t\t// call will block until there is an interrupt, timeout or error\n"
+    "\t\tres = g_h.funcs->_h_sdio_wait_slave_intr(sdio_handle, HOSTED_BLOCK_MAX);\n"
+    "\n"
+    "\t\tif (res != ESP_OK) {\n"
+    "\t\t\tESP_LOGE(TAG, \"wait_slave_intr error: %d\", res);\n"
+    "\t\t\tcontinue;\n"
+    "\t\t}\n"
+)
+new = (
+    "\t\t// wait for sdio interrupt from slave\n"
+    "\t\t// bounded wait: never sleep forever on a missed edge interrupt\n"
+    "\t\tres = g_h.funcs->_h_sdio_wait_slave_intr(sdio_handle, pdMS_TO_TICKS(10));\n"
+    "\n"
+    "\t\tif (res != ESP_OK) {\n"
+    "\t\t\tESP_LOGD(TAG, \"wait_slave_intr: %d, polling pending data\", res);\n"
+    "\t\t}\n"
+)
+if old in text:
+    text = text.replace(old, new, 1)
+    print("patched bounded slave interrupt wait", flush=True)
+
+# 6. Always check the pending length instead of trusting the interrupt bit.
+old = (
+    "\t\tif (!(BIT(SDIO_INT_NEW_PACKET) & interrupts)) {\n"
+    "\n"
+    "\t\t\tSDIO_DRV_UNLOCK();\n"
+    "\t\t\tcontinue;\n"
+    "\t\t}\n"
+)
+new = (
+    "\t\t/* Do not rely solely on the NEW_PACKET interrupt: an edge can\n"
+    "\t\t * be missed and then the host stops reading while the slave's\n"
+    "\t\t * to-host queue fills up, wedging the slave Wi-Fi task. Always\n"
+    "\t\t * check the pending length and drain whatever is queued. */\n"
+)
+if old in text:
+    text = text.replace(old, new, 1)
+    print("patched pending-length drain", flush=True)
+
 if sdio.exists():
     sdio.write_text(text)
-
-# 3b. rpc_wifi_ap_get_sta_list lives in rpc_wrap.c, not sdio_drv.c.
 rpcw = root / "managed_components/espressif__esp_hosted/host/drivers/rpc/wrap/rpc_wrap.c"
 rpc_text = rpcw.read_text() if rpcw.exists() else ""
 
