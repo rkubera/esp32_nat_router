@@ -1158,6 +1158,187 @@ static void build_mappings(void)
     lv_obj_center(aul);
 }
 
+
+/* ---------- Firewall (ACL) ---------- */
+typedef struct {
+    acl_entry_t e;
+    int idx;
+} acl_snap_t;
+
+static uint8_t s_acl_list;
+static uint8_t s_acl_action;
+static uint32_t s_acl_src, s_acl_smask, s_acl_dst, s_acl_dmask;
+static uint8_t s_acl_proto;
+static uint16_t s_acl_dport;
+
+static int acl_snapshot(uint8_t list, acl_snap_t *out, int max)
+{
+    int n = 0;
+    acl_lock();
+    acl_entry_t *rules = acl_get_rules(list);
+    if (rules) {
+        for (int i = 0; i < MAX_ACL_ENTRIES && n < max; i++) {
+            if (rules[i].valid) {
+                out[n].e = rules[i];
+                out[n].idx = i;
+                n++;
+            }
+        }
+    }
+    acl_unlock();
+    return n;
+}
+
+static void acl_add_port_cb(const char *text, void *user)
+{
+    (void)user;
+    int port = atoi(text);
+    if (port < 0 || port > 65535) {
+        page_refresh(PAGE_FIREWALL);
+        return;
+    }
+    s_acl_dport = (uint16_t)port;
+    acl_add(s_acl_list, s_acl_src, s_acl_smask, s_acl_dst, s_acl_dmask,
+            s_acl_proto, 0, s_acl_dport, s_acl_action);
+    save_acl_rules();
+    page_refresh(PAGE_FIREWALL);
+}
+
+static void acl_add_proto_cb(const char *text, void *user)
+{
+    (void)user;
+    if (strcasecmp(text, "tcp") == 0) s_acl_proto = PROTO_TCP;
+    else if (strcasecmp(text, "udp") == 0) s_acl_proto = PROTO_UDP;
+    else if (strcasecmp(text, "icmp") == 0) s_acl_proto = 1;
+    else if (strcasecmp(text, "any") == 0) s_acl_proto = 0;
+    else {
+        page_refresh(PAGE_FIREWALL);
+        return;
+    }
+    open_keyboard("Destination port (0=any)", "0", false, acl_add_port_cb, NULL);
+}
+
+static void acl_add_dst_cb(const char *text, void *user)
+{
+    (void)user;
+    if (!acl_parse_ip(text, &s_acl_dst, &s_acl_dmask)) {
+        page_refresh(PAGE_FIREWALL);
+        return;
+    }
+    open_keyboard("Protocol (tcp/udp/icmp/any)", "tcp", false, acl_add_proto_cb, NULL);
+}
+
+static void acl_add_src_cb(const char *text, void *user)
+{
+    (void)user;
+    if (!acl_parse_ip(text, &s_acl_src, &s_acl_smask)) {
+        page_refresh(PAGE_FIREWALL);
+        return;
+    }
+    open_keyboard("Destination IP or CIDR", "any", false, acl_add_dst_cb, NULL);
+}
+
+static void acl_add_start(uint8_t list, uint8_t action)
+{
+    s_acl_list = list;
+    s_acl_action = action;
+    open_keyboard("Source IP or CIDR", "any", false, acl_add_src_cb, NULL);
+}
+
+static void acl_add_allow_cb(lv_event_t *e)
+{
+    acl_add_start((uint8_t)(uintptr_t)lv_event_get_user_data(e), ACL_ALLOW);
+}
+
+static void acl_add_deny_cb(lv_event_t *e)
+{
+    acl_add_start((uint8_t)(uintptr_t)lv_event_get_user_data(e), ACL_DENY);
+}
+
+static void acl_del_cb(lv_event_t *e)
+{
+    uintptr_t v = (uintptr_t)lv_event_get_user_data(e);
+    uint8_t list = (uint8_t)(v >> 8);
+    uint8_t idx = (uint8_t)(v & 0xFF);
+    acl_delete(list, idx);
+    save_acl_rules();
+    page_refresh(PAGE_FIREWALL);
+}
+
+static void acl_add_buttons(lv_obj_t *card, uint8_t list, int y)
+{
+    lv_obj_t *a = lv_button_create(card);
+    lv_obj_set_size(a, 300, 70);
+    lv_obj_set_pos(a, 10, y);
+    lv_obj_set_style_bg_color(a, lv_color_hex(0x166534), 0);
+    lv_obj_set_style_radius(a, 14, 0);
+    lv_obj_add_event_cb(a, acl_add_allow_cb, LV_EVENT_CLICKED, (void *)(uintptr_t)list);
+    lv_obj_t *al = lv_label_create(a);
+    lv_label_set_text(al, "Allow rule");
+    lv_obj_set_style_text_font(al, &lv_font_montserrat_20, 0);
+    lv_obj_set_style_text_color(al, lv_color_white(), 0);
+    lv_obj_center(al);
+
+    lv_obj_t *d = lv_button_create(card);
+    lv_obj_set_size(d, 300, 70);
+    lv_obj_set_pos(d, 330, y);
+    lv_obj_set_style_bg_color(d, lv_color_hex(0x7f1d1d), 0);
+    lv_obj_set_style_radius(d, 14, 0);
+    lv_obj_add_event_cb(d, acl_add_deny_cb, LV_EVENT_CLICKED, (void *)(uintptr_t)list);
+    lv_obj_t *dl = lv_label_create(d);
+    lv_label_set_text(dl, "Deny rule");
+    lv_obj_set_style_text_font(dl, &lv_font_montserrat_20, 0);
+    lv_obj_set_style_text_color(dl, lv_color_white(), 0);
+    lv_obj_center(dl);
+}
+
+static void build_firewall(void)
+{
+    int y = 0;
+    for (uint8_t list = 0; list < MAX_ACL_LISTS; list++) {
+        acl_snap_t snaps[MAX_ACL_ENTRIES];
+        int n = acl_snapshot(list, snaps, MAX_ACL_ENTRIES);
+        int h = 90 + (n > 0 ? n : 1) * 64 + 100;
+        lv_obj_t *card = mk_card(s_content, y, h);
+        char title[64];
+        snprintf(title, sizeof(title), "%s (%d)", acl_get_name(list), n);
+        mk_label(card, title, &lv_font_montserrat_32, lv_color_hex(0x00d9ff), 10, 8);
+
+        if (n == 0) {
+            mk_label(card, "No rules", &lv_font_montserrat_24, lv_color_hex(0x8a93a6), 10, 58);
+        } else {
+            for (int i = 0; i < n; i++) {
+                char src[32], dst[32], line[128];
+                acl_format_ip(snaps[i].e.src, snaps[i].e.s_mask, src, sizeof(src));
+                acl_format_ip(snaps[i].e.dest, snaps[i].e.d_mask, dst, sizeof(dst));
+                const char *proto = snaps[i].e.proto == PROTO_TCP ? "TCP" :
+                                    snaps[i].e.proto == PROTO_UDP ? "UDP" :
+                                    snaps[i].e.proto == 1 ? "ICMP" : "ANY";
+                const char *act = (snaps[i].e.allow & ACL_MONITOR) ? "MON" :
+                                  (snaps[i].e.allow & ACL_ALLOW) ? "ALLOW" : "DENY";
+                snprintf(line, sizeof(line), "%s %s -> %s  %s", proto, src, dst, act);
+                mk_label(card, line, &lv_font_montserrat_20, lv_color_white(), 10, 58 + i * 64);
+
+                lv_obj_t *del = lv_button_create(card);
+                lv_obj_set_size(del, 80, 50);
+                lv_obj_set_pos(del, 550, 58 + i * 64);
+                lv_obj_set_style_bg_color(del, lv_color_hex(0x7f1d1d), 0);
+                lv_obj_set_style_radius(del, 10, 0);
+                lv_obj_add_event_cb(del, acl_del_cb, LV_EVENT_CLICKED,
+                                    (void *)(uintptr_t)(((uintptr_t)list << 8) | snaps[i].idx));
+                lv_obj_t *dl = lv_label_create(del);
+                lv_label_set_text(dl, "DEL");
+                lv_obj_set_style_text_font(dl, &lv_font_montserrat_20, 0);
+                lv_obj_set_style_text_color(dl, lv_color_white(), 0);
+                lv_obj_center(dl);
+            }
+        }
+
+        acl_add_buttons(card, list, 90 + (n > 0 ? n : 1) * 64);
+        y += h + 16;
+    }
+}
+
 static void page_refresh(ui_page_t page)
 {
     lv_obj_clean(s_content);
@@ -1185,6 +1366,8 @@ static void page_refresh(ui_page_t page)
             build_config();
         } else if (page == PAGE_MAPPINGS) {
             build_mappings();
+        } else if (page == PAGE_FIREWALL) {
+            build_firewall();
         } else {
             build_placeholder(page);
         }
