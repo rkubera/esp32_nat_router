@@ -36,6 +36,7 @@ static lv_obj_t *s_content;
 static lv_obj_t *s_title;
 static lv_obj_t *s_back;
 static lv_obj_t *s_title_row;
+static lv_obj_t *s_icon;
 
 /* Live Index values */
 static lv_obj_t *v_ap_ssid, *v_ap_ip, *v_clients, *v_uplink;
@@ -233,16 +234,17 @@ static void page_refresh(ui_page_t page)
     clear_index_ptrs();
     s_page = page;
     lv_label_set_text(s_title, page_title(page));
-    if (s_title_row) {
-        lv_obj_align(s_title_row, LV_ALIGN_CENTER, 0, 0);
-    }
     if (page == PAGE_INDEX) {
         lv_obj_add_flag(s_back, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_clear_flag(s_icon, LV_OBJ_FLAG_HIDDEN);
         build_index();
     } else {
         lv_obj_clear_flag(s_back, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_add_flag(s_icon, LV_OBJ_FLAG_HIDDEN);
         build_placeholder(page);
     }
+    lv_obj_update_layout(s_title_row);
+    lv_obj_align(s_title_row, LV_ALIGN_CENTER, 0, 0);
 }
 
 static void back_cb(lv_event_t *e)
@@ -317,8 +319,8 @@ void tab5_ui_start(void)
     lv_obj_set_flex_align(s_title_row, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
     lv_obj_align(s_title_row, LV_ALIGN_CENTER, 0, 0);
 
-    mk_label(s_title_row, LV_SYMBOL_WIFI, &lv_font_montserrat_32,
-             lv_color_hex(0x00d9ff), 0, 0);
+    s_icon = mk_label(s_title_row, LV_SYMBOL_WIFI, &lv_font_montserrat_32,
+                      lv_color_hex(0x00d9ff), 0, 0);
     s_title = mk_label(s_title_row, "ESP32 NAT Router", &lv_font_montserrat_28,
                        lv_color_hex(0x00d9ff), 0, 0);
 
