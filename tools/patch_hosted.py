@@ -38,27 +38,5 @@ def patch_rpc() -> None:
         print("patched", src)
 
 
-def patch_sdio() -> None:
-    src = host / "drivers/transport/sdio/sdio_drv.c"
-    if not src.exists():
-        return
-    text = src.read_text()
-    old = "\t\t*buf = (uint8_t *)MEM_ALLOC(len);\n\t\tassert(*buf);\n"
-    new = (
-        "\t\twhile (*buf == NULL) {\n"
-        "\t\t\t*buf = (uint8_t *)MEM_ALLOC(len);\n"
-        "\t\t\tif (*buf == NULL) {\n"
-        "\t\t\t\tESP_LOGE(TAG, \"SDIO rx alloc %u failed, waiting\", (unsigned)len);\n"
-        "\t\t\t\tvTaskDelay(pdMS_TO_TICKS(10));\n"
-        "\t\t\t}\n"
-        "\t\t}\n"
-    )
-    if old in text:
-        text = text.replace(old, new, 1)
-        src.write_text(text)
-        print("patched", src)
-
-
 patch_rpc()
-patch_sdio()
 sys.exit(0)
