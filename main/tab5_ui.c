@@ -1688,19 +1688,19 @@ static void build_vpn_qr(void)
     s_qr_canvas = lv_canvas_create(s_content);
     lv_canvas_set_buffer(s_qr_canvas, buf, TAB5_QR_PREVIEW_W, TAB5_QR_PREVIEW_H,
                          LV_COLOR_FORMAT_RGB565);
-    lv_obj_set_pos(s_qr_canvas, 40, 20);
+    lv_obj_set_pos(s_qr_canvas, 180, 20);
     lv_obj_set_style_border_width(s_qr_canvas, 2, 0);
     lv_obj_set_style_border_color(s_qr_canvas, lv_color_hex(0x00d9ff), 0);
 
     s_qr_status = mk_label(s_content, "Starting camera...", &lv_font_montserrat_24,
-                           lv_color_white(), 40, 400);
+                           lv_color_white(), 40, 690);
     lv_obj_set_width(s_qr_status, 640);
     lv_obj_set_style_text_align(s_qr_status, LV_TEXT_ALIGN_CENTER, 0);
 
     lv_obj_t *hint = mk_label(s_content,
         "Hold the QR code from wg.conf in front of the back camera.\n"
         "When it is decoded, the VPN config is imported and the device restarts.",
-        &lv_font_montserrat_20, lv_color_hex(0x8a93a6), 40, 470);
+        &lv_font_montserrat_20, lv_color_hex(0x8a93a6), 40, 770);
     lv_obj_set_width(hint, 640);
     lv_obj_set_style_text_align(hint, LV_TEXT_ALIGN_CENTER, 0);
 

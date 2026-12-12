@@ -45,6 +45,9 @@ typedef struct {
 static int s_fd = -1;
 static bool s_video_inited;
 static int s_w, s_h, s_stride;
+static int s_sx[TAB5_QR_PREVIEW_H];
+static int s_sy[TAB5_QR_PREVIEW_W];
+static int s_map_w, s_map_h;
 static qr_buf_t s_bufs[QR_BUFS];
 static uint16_t *s_preview;
 static struct quirc *s_quirc;
@@ -193,18 +196,8 @@ static bool qr_camera_init(void)
     return true;
 }
 
-static bool qr_decode_frame(const uint8_t *frame, char *out, size_t out_len)
+static bool qr_decode_pass(const uint8_t *frame, bool mirror, char *out, size_t out_len)
 {
-    if (s_quirc == NULL) {
-        s_quirc = quirc_new();
-        if (s_quirc == NULL) {
-            return false;
-        }
-    }
-    if (quirc_resize(s_quirc, s_w, s_h) != 0) {
-        return false;
-    }
-
     int qw = 0, qh = 0;
     uint8_t *img = quirc_begin(s_quirc, &qw, &qh);
     if (img == NULL) {
@@ -216,7 +209,8 @@ static bool qr_decode_frame(const uint8_t *frame, char *out, size_t out_len)
         const uint16_t *src = p + (size_t)y * s_stride;
         uint8_t *dst = img + (size_t)y * qw;
         for (int x = 0; x < qw; x++) {
-            uint16_t v = src[x];
+            int sx = mirror ? (qw - 1 - x) : x;
+            uint16_t v = src[sx];
             uint32_t r = ((v >> 11) & 0x1F) << 3;
             uint32_t g = ((v >> 5) & 0x3F) << 2;
             uint32_t b = (v & 0x1F) << 3;
@@ -242,6 +236,26 @@ static bool qr_decode_frame(const uint8_t *frame, char *out, size_t out_len)
         }
     }
     return false;
+}
+
+static bool qr_decode_frame(const uint8_t *frame, char *out, size_t out_len)
+{
+    if (s_quirc == NULL) {
+        s_quirc = quirc_new();
+        if (s_quirc == NULL) {
+            return false;
+        }
+    }
+    if (quirc_resize(s_quirc, s_w, s_h) != 0) {
+        return false;
+    }
+
+    if (qr_decode_pass(frame, false, out, out_len)) {
+        return true;
+    }
+    /* The sensor image can be mirrored on Tab5; quirc handles rotation but
+     * not mirroring, so retry with a horizontally flipped grayscale image. */
+    return qr_decode_pass(frame, true, out, out_len);
 }
 
 static void qr_task(void *arg)
@@ -272,14 +286,22 @@ static void qr_task(void *arg)
         const uint8_t *frame = s_bufs[buf.index].start;
 
         if (s_preview != NULL && s_w > 0 && s_h > 0) {
+            if (s_map_w != s_w || s_map_h != s_h) {
+                for (int dy = 0; dy < TAB5_QR_PREVIEW_H; dy++) {
+                    s_sx[dy] = (int)((int64_t)dy * s_w / TAB5_QR_PREVIEW_H);
+                }
+                for (int dx = 0; dx < TAB5_QR_PREVIEW_W; dx++) {
+                    s_sy[dx] = (int)((int64_t)(TAB5_QR_PREVIEW_W - 1 - dx) * s_h / TAB5_QR_PREVIEW_W);
+                }
+                s_map_w = s_w;
+                s_map_h = s_h;
+            }
             const uint16_t *src = (const uint16_t *)frame;
-            for (int y = 0; y < TAB5_QR_PREVIEW_H; y++) {
-                int sy = (int)((int64_t)y * s_h / TAB5_QR_PREVIEW_H);
-                const uint16_t *row = src + (size_t)sy * s_stride;
-                uint16_t *dst = s_preview + (size_t)y * TAB5_QR_PREVIEW_W;
-                for (int x = 0; x < TAB5_QR_PREVIEW_W; x++) {
-                    int sx = (int)((int64_t)x * s_w / TAB5_QR_PREVIEW_W);
-                    dst[x] = row[sx];
+            for (int dy = 0; dy < TAB5_QR_PREVIEW_H; dy++) {
+                int sx = s_sx[dy];
+                uint16_t *dst = s_preview + (size_t)dy * TAB5_QR_PREVIEW_W;
+                for (int dx = 0; dx < TAB5_QR_PREVIEW_W; dx++) {
+                    dst[dx] = src[(size_t)s_sy[dx] * s_stride + sx];
                 }
             }
             bsp_display_lock(0);
@@ -290,7 +312,7 @@ static void qr_task(void *arg)
         }
 
         int now = xTaskGetTickCount() * portTICK_PERIOD_MS;
-        if (now - last_decode > 200) {
+        if (now - last_decode > 500) {
             last_decode = now;
             char cfg[4096];
             if (qr_decode_frame(frame, cfg, sizeof(cfg))) {
@@ -305,7 +327,6 @@ static void qr_task(void *arg)
         }
 
         ioctl(s_fd, VIDIOC_QBUF, &buf);
-        vTaskDelay(pdMS_TO_TICKS(30));
     }
 
     s_task = NULL;

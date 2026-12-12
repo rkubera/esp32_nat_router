@@ -7,8 +7,8 @@
 extern "C" {
 #endif
 
-#define TAB5_QR_PREVIEW_W 640
-#define TAB5_QR_PREVIEW_H 360
+#define TAB5_QR_PREVIEW_W 360
+#define TAB5_QR_PREVIEW_H 640
 
 /* PSRAM-backed RGB565 preview buffer (allocated on first call). */
 uint16_t *tab5_qr_preview_buffer(void);
