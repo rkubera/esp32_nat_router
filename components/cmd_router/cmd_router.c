@@ -1556,6 +1556,23 @@ static int show(int argc, char **argv)
         char boot_time_str[32];
         format_boot_time(boot_time_str, sizeof(boot_time_str));
         printf("Uptime: %s (since %s)\n", uptime_str, boot_time_str);
+        {
+            const char *rr;
+            switch (esp_reset_reason()) {
+                case ESP_RST_POWERON:   rr = "power-on"; break;
+                case ESP_RST_EXT:       rr = "external"; break;
+                case ESP_RST_SW:        rr = "software"; break;
+                case ESP_RST_PANIC:     rr = "panic"; break;
+                case ESP_RST_INT_WDT:   rr = "interrupt-wdt"; break;
+                case ESP_RST_TASK_WDT:  rr = "task-wdt"; break;
+                case ESP_RST_WDT:       rr = "other-wdt"; break;
+                case ESP_RST_DEEPSLEEP: rr = "deepsleep"; break;
+                case ESP_RST_BROWNOUT:  rr = "brownout"; break;
+                case ESP_RST_SDIO:      rr = "sdio"; break;
+                default:                rr = "unknown"; break;
+            }
+            printf("Reset reason: %s\n", rr);
+        }
 
         // Connection status
 #if CONFIG_ETH_UPLINK
