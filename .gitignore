@@ -7,7 +7,9 @@ sdkconfig
 sdkconfig.*
 ..mcp.json.swp
 .mcp.json
-__pycache__/*
+__pycache__/
+**/__pycache__/
+*.pyc
 managed_components/
 dependencies.lock
 .gemini/
