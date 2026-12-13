@@ -52,10 +52,21 @@ command -v idf.py >/dev/null 2>&1 ||
 # ---------------------------------------------------------------------------
 # Sanity checks
 # ---------------------------------------------------------------------------
-[ -f "$SDKCONFIG" ] ||
-    die "$SDKCONFIG is missing (it is local and git-ignored). Copy the Tab5 config into place first."
 [ -f "$C6_IMAGE" ] ||
     die "$C6_IMAGE is missing; cannot build the c6fw partition."
+
+# sdkconfig files are per-build and git-ignored. If there is no Tab5 config
+# yet (fresh clone), generate one from the tracked defaults; the build step
+# below then uses it like any hand-tuned local config.
+if [ ! -f "$SDKCONFIG" ]; then
+    log "$SDKCONFIG not found; generating it from sdkconfig.defaults + sdkconfig.defaults.esp32p4"
+    idf.py -B "$BUILD_DIR" \
+        -D SDKCONFIG="$PWD/$SDKCONFIG" \
+        -D SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.defaults.esp32p4" \
+        -D IDF_TARGET=esp32p4 \
+        reconfigure
+fi
+[ -f "$SDKCONFIG" ] || die "failed to generate $SDKCONFIG"
 
 # ---------------------------------------------------------------------------
 # Serial port

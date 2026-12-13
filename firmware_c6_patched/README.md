@@ -46,7 +46,9 @@ cannot loop.
 
 ## Build and flash the P4 (with the C6 image)
 
-`./flash_tab5.sh [serial-port]` builds the P4 app with `sdkconfig.tab5`,
+`./flash_tab5.sh [serial-port]` builds the P4 app with `sdkconfig.tab5`
+(generated from `sdkconfig.defaults` + `sdkconfig.defaults.esp32p4` if it
+does not exist yet),
 repackages the C6 image into `c6fw_partition.bin`, reads the `c6fw` offset
 from the freshly generated partition table, and flashes bootloader,
 partition table, app and C6 image in one pass (default port: first
