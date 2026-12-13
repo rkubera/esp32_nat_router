@@ -206,6 +206,33 @@ if old in text:
     text = text.replace(old, new, 1)
     print("patched read intr no restart", flush=True)
 
+# 10. Recover from a missed NEW_PACKET interrupt: wait at most 100 ms and,
+#     only on timeout, check the pending length instead of sleeping forever.
+old = (
+    "\t\tres = g_h.funcs->_h_sdio_wait_slave_intr(sdio_handle, HOSTED_BLOCK_MAX);\n"
+    "\n"
+    "\t\tif (res != ESP_OK) {\n"
+    "\t\t\tESP_LOGE(TAG, \"wait_slave_intr error: %d\", res);\n"
+    "\t\t\tcontinue;\n"
+    "\t\t}\n"
+)
+new = (
+    "\t\tres = g_h.funcs->_h_sdio_wait_slave_intr(sdio_handle, pdMS_TO_TICKS(100));\n"
+    "\n"
+    "\t\tif (res != ESP_OK) {\n"
+    "\t\t\tESP_LOGD(TAG, \"wait_slave_intr: %d, polling pending length\", res);\n"
+    "\t\t}\n"
+)
+if old in text:
+    text = text.replace(old, new, 1)
+    print("patched bounded read wait", flush=True)
+
+old = "\t\tif (!(BIT(SDIO_INT_NEW_PACKET) & interrupts)) {\n"
+new = "\t\tif ((res == ESP_OK) && !(BIT(SDIO_INT_NEW_PACKET) & interrupts)) {\n"
+if old in text:
+    text = text.replace(old, new, 1)
+    print("patched pending length on timeout", flush=True)
+
 # 3. sdio_write_task stale handle: reset tx_needed for every dequeued msg.
 old = (
     "\t\tif (g_h.funcs->_h_dequeue_item(to_slave_queue[PRIO_Q_SERIAL], &buf_handle, 0))\n"
