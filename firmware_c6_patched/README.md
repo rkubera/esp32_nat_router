@@ -8,11 +8,14 @@ beaconing; only a power cycle recovers it.
 ## Files
 
 - `network_adapter-1.4.1-patched.bin` — patched C6 application image
-  (bounded queue/send waits, drop on timeout). Build size 1,123,376 B.
-  sha256 aa051946222155a37c76ad8c6cda0579e29460d04a631d0a6d3345bada43c00d
+  (bounded queue/send waits, drop on timeout, TB5P marker TLV). Build size 1123408 B.
+  sha256 4aaf9a4730f666c611e591f6db58aa512bb4a3d1410f1d7fc145279bbd4b2f1a
 - `network_adapter-1.4.1-factory-app.bin` — factory 1.4.1 application
   image extracted from M5's merged 0x0 image at offset 0x10000, for
   rollback. sha256 cb169b09a890037af4250bd93c33c394037a55b801ba1cc0a4c1210e60c68902
+- `c6fw_partition.bin` — the same image packaged for the P4 `c6fw`
+  partition: 4-byte little-endian length followed by the app image.
+  Flash it at `0xa40000` (see `partitions_tab5.csv`).
 - `patch_slave_141.py` — applies the source changes to an esp_hosted
   1.4.1 tree (also fixes the IDF 5.5 field names so it builds).
 
@@ -25,6 +28,13 @@ The factory merged image (bootloader + partition table + app) is in
 
     nvs 0x9000 16K, otadata 0xd000 8K, phy_init 0xf000 4K,
     ota_0 0x10000 1536K, ota_1 0x190000 1536K
+
+The P4 keeps this image in its `c6fw` flash partition
+(`c6fw_partition.bin`: 4-byte LE length + app image) and, on
+boot, auto-OTAs a C6 that reports 1.4.1 without the TB5P
+marker. Newer/older C6 versions are left untouched. The transfer uses
+the esp_hosted RPC OTA path over SDIO (`esp_hosted_slave_ota_buf`), so
+no HTTP server, WiFi link or USB cable is involved.
 
 ## OTA from the Tab5 (no USB-TTL)
 

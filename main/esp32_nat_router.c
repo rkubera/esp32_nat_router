@@ -34,6 +34,12 @@
 #include "nvs.h"
 #include "nvs_flash.h"
 #include "esp_ota_ops.h"
+#include "esp_partition.h"
+#include "esp_heap_caps.h"
+#if CONFIG_IDF_TARGET_ESP32P4
+#include "esp_hosted_api.h"
+extern bool hosted_c6_patched;
+#endif
 
 #include "freertos/event_groups.h"
 #include "esp_wifi.h"
@@ -1290,6 +1296,71 @@ esp_err_t antenna_switch_set(int gpio, int state, int en_gpio)
     return antenna_switch_apply();
 }
 
+#if CONFIG_IDF_TARGET_ESP32P4
+/* On boot, patch an old unpatched 1.4.1 C6 from the P4's c6fw partition.
+ * Never touch another version, and never re-patch when the TB5P marker is
+ * already present. The image transfer is pure SDIO (RPC OTA). */
+static void c6_autopatch_task(void *arg)
+{
+    (void)arg;
+    vTaskDelay(pdMS_TO_TICKS(4000));
+
+    esp_hosted_coprocessor_fwver_t v;
+    if (esp_hosted_get_coprocessor_fwversion(&v) != ESP_OK) {
+        ESP_LOGW(TAG, "C6 version query failed; not auto-patching");
+        vTaskDelete(NULL);
+        return;
+    }
+    if (hosted_c6_patched) {
+        ESP_LOGI(TAG, "C6 firmware %u.%u.%u already patched",
+                 (unsigned)v.major1, (unsigned)v.minor1, (unsigned)v.patch1);
+        vTaskDelete(NULL);
+        return;
+    }
+    if (!(v.major1 == 1 && v.minor1 == 4 && v.patch1 == 1)) {
+        ESP_LOGW(TAG, "C6 firmware %u.%u.%u is not 1.4.1; leaving it untouched",
+                 (unsigned)v.major1, (unsigned)v.minor1, (unsigned)v.patch1);
+        vTaskDelete(NULL);
+        return;
+    }
+
+    const esp_partition_t *part = esp_partition_find_first(
+            ESP_PARTITION_TYPE_DATA, (esp_partition_subtype_t)0x40, "c6fw");
+    if (part == NULL) {
+        ESP_LOGW(TAG, "C6 1.4.1 unpatched but no c6fw partition");
+        vTaskDelete(NULL);
+        return;
+    }
+    uint32_t len = 0;
+    if (esp_partition_read(part, 0, &len, sizeof(len)) != ESP_OK ||
+        len == 0 || len > part->size - sizeof(len)) {
+        ESP_LOGW(TAG, "c6fw partition does not contain a valid image");
+        vTaskDelete(NULL);
+        return;
+    }
+    uint8_t *buf = heap_caps_malloc(len, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (buf == NULL) {
+        ESP_LOGE(TAG, "c6fw image buffer allocation failed");
+        vTaskDelete(NULL);
+        return;
+    }
+    if (esp_partition_read(part, sizeof(len), buf, len) != ESP_OK) {
+        ESP_LOGE(TAG, "c6fw image read failed");
+        free(buf);
+        vTaskDelete(NULL);
+        return;
+    }
+
+    ESP_LOGW(TAG, "C6 1.4.1 unpatched: auto-patching %u bytes over SDIO",
+             (unsigned)len);
+    esp_hosted_slave_ota_buf(buf, len);
+
+    ESP_LOGE(TAG, "C6 auto-patch failed");
+    free(buf);
+    vTaskDelete(NULL);
+}
+#endif
+
 void app_main(void)
 {
     initialize_nvs();
@@ -1695,6 +1766,10 @@ void app_main(void)
         ESP_LOGI(TAG,"Starting web server on port %d", web_port_setting);
         start_webserver((uint16_t)web_port_setting);
     }
+
+#if CONFIG_IDF_TARGET_ESP32P4
+    xTaskCreate(c6_autopatch_task, "c6_autopatch", 8192, NULL, 3, NULL);
+#endif
 
     // mDNS is disabled on ESP32-C5 to keep the image inside the app partition.
 #if !defined(CONFIG_IDF_TARGET_ESP32C5)

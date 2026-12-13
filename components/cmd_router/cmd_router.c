@@ -26,6 +26,9 @@
 #include "sdkconfig.h"
 #include "nvs.h"
 #include "esp_wifi.h"
+#if CONFIG_IDF_TARGET_ESP32P4
+extern bool hosted_c6_patched;
+#endif
 
 #include "lwip/ip4_addr.h"
 #include "lwip/netif.h"
@@ -1604,6 +1607,9 @@ static int show(int argc, char **argv)
             }
             printf("Reset reason: %s\n", rr);
         }
+#if CONFIG_IDF_TARGET_ESP32P4
+        printf("C6 patches: %s\n", hosted_c6_patched ? "active (Tab5)" : "not detected");
+#endif
 
         // Connection status
 #if CONFIG_ETH_UPLINK

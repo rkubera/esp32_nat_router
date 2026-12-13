@@ -347,6 +347,49 @@ elif "do not dereference it" not in rpc_text:
 if rpcw.exists():
     rpcw.write_text(rpc_text)
 
+# 9. Tab5 marker TLV so the host can tell a patched C6 without changing
+#    the esp_hosted version (other hosts skip the unknown TLV).
+init_h = root / "managed_components/espressif__esp_hosted/common/transport/esp_hosted_transport_init.h"
+ih = init_h.read_text() if init_h.exists() else ""
+old = "\tESP_PRIV_CAP_EXT, // extended capability (4 bytes)\n} ESP_PRIV_TAG_TYPE;"
+new = ("\tESP_PRIV_CAP_EXT, // extended capability (4 bytes)\n"
+       "\tESP_PRIV_FW_MARKER = 0x17, // Tab5 patch marker\n"
+       "} ESP_PRIV_TAG_TYPE;")
+if old in ih:
+    ih = ih.replace(old, new, 1)
+    init_h.write_text(ih)
+    print("patched marker enum", flush=True)
+
+tdrv_text = tdrv.read_text() if tdrv.exists() else ""
+if "hosted_c6_patched" in tdrv_text:
+    tdrv_text = ""  # marker already installed
+old = "static char chip_type = ESP_PRIV_FIRMWARE_CHIP_UNRECOGNIZED;"
+new = ("static char chip_type = ESP_PRIV_FIRMWARE_CHIP_UNRECOGNIZED;\n"
+       "bool hosted_c6_patched = false; /* set from the Tab5 marker TLV */")
+if old in tdrv_text:
+    tdrv_text = tdrv_text.replace(old, new, 1)
+old = "\tpos = evt_buf;\n\tESP_LOGD(TAG, \"Init event length: %u\", len);"
+new = "\thosted_c6_patched = false;\n\tpos = evt_buf;\n\tESP_LOGD(TAG, \"Init event length: %u\", len);"
+if old in tdrv_text:
+    tdrv_text = tdrv_text.replace(old, new, 1)
+old = ("\t\t} else if (*pos == ESP_PRIV_TX_Q_SIZE) {\n"
+       "\t\t\tESP_LOGD(TAG, \"slave tx queue size: %u\", *(pos + 2));\n"
+       "\t\t} else {")
+new = ("\t\t} else if (*pos == ESP_PRIV_TX_Q_SIZE) {\n"
+       "\t\t\tESP_LOGD(TAG, \"slave tx queue size: %u\", *(pos + 2));\n"
+       "\t\t} else if (*pos == ESP_PRIV_FW_MARKER) {\n"
+       "\t\t\tif (tag_len >= 4 && pos[2] == 'T' && pos[3] == 'B' &&\n"
+       "\t\t\t    pos[4] == '5' && pos[5] == 'P') {\n"
+       "\t\t\t\thosted_c6_patched = true;\n"
+       "\t\t\t\tESP_LOGI(TAG, \"C6 firmware: Tab5 patches detected\");\n"
+       "\t\t\t}\n"
+       "\t\t} else {")
+if old in tdrv_text:
+    tdrv_text = tdrv_text.replace(old, new, 1)
+    print("patched marker parser", flush=True)
+if tdrv.exists():
+    tdrv.write_text(tdrv_text)
+
 # 4. TX allocation failure must not assert (mempool OOM under load).
 tdrv_text = tdrv.read_text() if tdrv.exists() else ""
 
@@ -370,5 +413,54 @@ for iface in ("STA", "AP"):
 
 if tdrv.exists():
     tdrv.write_text(tdrv_text)
+
+# 5. OTA the coprocessor from a local buffer (no HTTP), used by the Tab5
+#    boot-time auto-patch of an unpatched 1.4.1 C6.
+api = root / "managed_components/espressif__esp_hosted/host/api/include/esp_hosted_api.h"
+wrap = root / "managed_components/espressif__esp_hosted/host/drivers/rpc/wrap/rpc_wrap.c"
+api_text = api.read_text() if api.exists() else ""
+old = "esp_err_t esp_hosted_slave_ota(const char* image_url);"
+new = (old + "\n/* OTA from a local buffer (no HTTP): used by the Tab5 auto-patch. */\n"
+       "esp_err_t esp_hosted_slave_ota_buf(const uint8_t *data, size_t len);")
+if old in api_text and "esp_hosted_slave_ota_buf" not in api_text:
+    api.write_text(api_text.replace(old, new, 1))
+    print("patched slave ota api", flush=True)
+
+wrap_text = wrap.read_text() if wrap.exists() else ""
+if wrap_text and "esp_hosted_slave_ota_buf" not in wrap_text:
+    wrap_text += """
+
+/* Update the coprocessor from a local buffer, without HTTP. Chunks are
+ * written through the same RPC path used by the URL updater. */
+esp_err_t esp_hosted_slave_ota_buf(const uint8_t *data, size_t len)
+{
+\tif (!data || !len)
+\t\treturn ESP_ERR_INVALID_ARG;
+
+\tif (rpc_ota_begin())
+\t\treturn ESP_FAIL;
+
+\tsize_t off = 0;
+\twhile (off < len) {
+\t\tsize_t n = len - off;
+\t\tif (n > CHUNK_SIZE)
+\t\t\tn = CHUNK_SIZE;
+\t\tif (rpc_ota_write((uint8_t *)(data + off), (uint32_t)n)) {
+\t\t\tESP_LOGE(OTA_TAG, "buffer OTA write failed");
+\t\t\treturn ESP_FAIL;
+\t\t}
+\t\toff += n;
+\t}
+\tif (rpc_ota_end())
+\t\treturn ESP_FAIL;
+
+\tESP_LOGW(OTA_TAG, "Slave OTA from flash complete, restarting host");
+\tsleep(5);
+\tesp_restart();
+\treturn ESP_OK;
+}
+"""
+    wrap.write_text(wrap_text)
+    print("patched slave ota buf", flush=True)
 
 sys.exit(0)
