@@ -17,7 +17,8 @@ beaconing; only a power cycle recovers it.
   partition: 4-byte little-endian length followed by the app image.
   Flash it at `0xa40000` (see `partitions_tab5.csv`).
 - `patch_slave_141.py` — applies the source changes to an esp_hosted
-  1.4.1 tree (also fixes the IDF 5.5 field names so it builds).
+  1.4.1 tree: bounded queue/TX slots, the TB5P marker TLV, and the IDF 5.5
+  field-name fixes. Reproduces the committed image.
 
 Slave WiFi config used for the patched build: `CONFIG_ESP_WIFI_TX_BA_WIN=32`,
 `CONFIG_ESP_WIFI_RX_BA_WIN=32`, `CONFIG_ESP_WIFI_STATIC_RX_BUFFER_NUM=16`
@@ -42,6 +43,16 @@ cut short: after a power loss or clean reboot the host retries on the next
 boot (the C6 still runs its old image and keeps its active slot intact),
 while a panic/WDT/brownout during the update makes it skip one boot so it
 cannot loop.
+
+## Build and flash the P4 (with the C6 image)
+
+`./flash_tab5.sh [serial-port]` builds the P4 app with `sdkconfig.tab5`,
+repackages the C6 image into `c6fw_partition.bin`, reads the `c6fw` offset
+from the freshly generated partition table, and flashes bootloader,
+partition table, app and C6 image in one pass (default port: first
+`/dev/cu.usbmodem*`). `MONITOR=1 ./flash_tab5.sh` opens the monitor after
+flashing. This is the only way a device gets the `c6fw` partition; a web
+OTA updates the app alone, so auto-patch stays inactive there.
 
 ## OTA from the Tab5 (no USB-TTL)
 

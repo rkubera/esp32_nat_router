@@ -70,3 +70,38 @@ s = s.replace("p_a_sta->he_reserved = WIFI_HE_STA_GET_RESERVED_VAL(p_c_sta->bitm
               "/* he_reserved removed in IDF 5.5 */", 1)
 p.write_text(s)
 print("patched", p)
+
+# TB5P marker in the INIT event. The host uses it to tell a patched 1.4.1
+# from a factory one without changing the reported esp_hosted version;
+# other hosts skip the unknown TLV by its length.
+p = slave / "common/transport/esp_hosted_transport_init.h"
+s = p.read_text()
+old = "\tESP_PRIV_CAP_EXT, // extended capability (4 bytes)\n} ESP_PRIV_TAG_TYPE;"
+new = ("\tESP_PRIV_CAP_EXT, // extended capability (4 bytes)\n"
+       "\tESP_PRIV_FW_MARKER = 0x17, // Tab5 patch marker\n"
+       "} ESP_PRIV_TAG_TYPE;")
+if old in s:
+    p.write_text(s.replace(old, new, 1))
+    print("patched", p)
+
+p = slave / "sdio_slave_api.c"
+s = p.read_text()
+old = ("\t*pos = ESP_PRIV_RX_Q_SIZE;          pos++;len++;\n"
+       "\t*pos = LENGTH_1_BYTE;               pos++;len++;\n"
+       "\t*pos = SDIO_RX_QUEUE_SIZE;          pos++;len++;\n"
+       "\t/* TLVs end */")
+new = ("\t*pos = ESP_PRIV_RX_Q_SIZE;          pos++;len++;\n"
+       "\t*pos = LENGTH_1_BYTE;               pos++;len++;\n"
+       "\t*pos = SDIO_RX_QUEUE_SIZE;          pos++;len++;\n"
+       "\n"
+       "\t/* Tab5 patch marker: other hosts skip unknown TLVs by length */\n"
+       "\t*pos = ESP_PRIV_FW_MARKER;          pos++;len++;\n"
+       "\t*pos = 4;                           pos++;len++;\n"
+       "\t*pos = 'T';                         pos++;len++;\n"
+       "\t*pos = 'B';                         pos++;len++;\n"
+       "\t*pos = '5';                         pos++;len++;\n"
+       "\t*pos = 'P';                         pos++;len++;\n"
+       "\t/* TLVs end */")
+if old in s:
+    p.write_text(s.replace(old, new, 1))
+    print("patched", p)
