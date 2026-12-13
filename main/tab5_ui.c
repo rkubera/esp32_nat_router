@@ -1603,6 +1603,7 @@ static void build_scan(void)
 
 /* ---------- VPN ---------- */
 static lv_obj_t *s_vpn_err;
+static lv_obj_t *s_vpn_state_val;
 
 static bool vpn_has_config(void)
 {
@@ -1703,11 +1704,12 @@ static void vpn_import_sd_cb(lv_event_t *e)
     tab5_vpn_apply_async();
 }
 
-static void vpn_row(lv_obj_t *card, const char *label, const char *value, int y)
+static lv_obj_t *vpn_row(lv_obj_t *card, const char *label, const char *value, int y)
 {
     mk_label(card, label, &lv_font_montserrat_24, lv_color_hex(0x8a93a6), 10, y);
     lv_obj_t *v = mk_label(card, value, &lv_font_montserrat_24, lv_color_white(), 240, y);
     lv_obj_set_width(v, 400);
+    return v;
 }
 
 static void vpn_apply_task(void *arg)
@@ -1806,6 +1808,27 @@ static void vpn_scan_qr_cb(lv_event_t *e)
     page_refresh(PAGE_VPN_QR);
 }
 
+static void vpn_state_timer_cb(lv_timer_t *t)
+{
+    (void)t;
+    if (s_page != PAGE_VPN || s_vpn_state_val == NULL) {
+        return;
+    }
+    const char *state;
+    lv_color_t color;
+    if (!vpn_enabled) {
+        state = "Off"; color = lv_color_hex(0x8a93a6);
+    } else if (vpn_is_connected()) {
+        state = "Connected"; color = lv_color_hex(0x4caf50);
+    } else if (vpn_connected) {
+        state = "Handshake pending"; color = lv_color_hex(0xffc107);
+    } else {
+        state = "Disconnected"; color = lv_color_hex(0x8a93a6);
+    }
+    lv_label_set_text(s_vpn_state_val, state);
+    lv_obj_set_style_text_color(s_vpn_state_val, color, 0);
+}
+
 static void build_vpn(void)
 {
     s_vpn_err = NULL;
@@ -1817,11 +1840,18 @@ static void build_vpn(void)
     vpn_row(card, "Enabled", vpn_enabled ? "Yes" : "No", 60);
 
     const char *state;
-    if (!vpn_enabled) state = "Off";
-    else if (vpn_is_connected()) state = "Connected";
-    else if (vpn_connected) state = "Handshake pending";
-    else state = "Disconnected";
-    vpn_row(card, "State", state, 124);
+    lv_color_t state_color;
+    if (!vpn_enabled) {
+        state = "Off"; state_color = lv_color_hex(0x8a93a6);
+    } else if (vpn_is_connected()) {
+        state = "Connected"; state_color = lv_color_hex(0x4caf50);
+    } else if (vpn_connected) {
+        state = "Handshake pending"; state_color = lv_color_hex(0xffc107);
+    } else {
+        state = "Disconnected"; state_color = lv_color_hex(0x8a93a6);
+    }
+    s_vpn_state_val = vpn_row(card, "State", state, 124);
+    lv_obj_set_style_text_color(s_vpn_state_val, state_color, 0);
 
     vpn_row(card, "Endpoint", (vpn_endpoint && vpn_endpoint[0]) ? vpn_endpoint : "-", 188);
     vpn_row(card, "Tunnel IP", (vpn_address && vpn_address[0]) ? vpn_address : "-", 252);
@@ -2147,6 +2177,7 @@ static void page_refresh(ui_page_t page)
     }
     lv_obj_clean(s_content);
     clear_index_ptrs();
+    s_vpn_state_val = NULL;
     s_setup_err = NULL;
     s_ap_ssid_ta = s_ap_pw_ta = NULL;
     s_scan_list = NULL;
@@ -2307,6 +2338,7 @@ void tab5_ui_start(void)
 
     page_refresh(PAGE_INDEX);
     lv_timer_create(index_refresh_cb, 1000, NULL);
+    lv_timer_create(vpn_state_timer_cb, 1000, NULL);
 
     bsp_display_unlock();
 }
