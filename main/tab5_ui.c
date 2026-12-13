@@ -721,15 +721,31 @@ static void battery_refresh_cb(lv_timer_t *t)
         }
     }
 
-    if (st.charging) {
-        /* Charging: hide the percentage, keep the bolt steady and animate
-         * the cell filling up over and over until the charge completes. */
+    if (st.usb) {
+        /* USB present (charging or charge complete): never show the
+         * percentage. The charge current can drop to ~0 during top-off,
+         * which used to make the number flash; hide it for the whole USB
+         * session and only show the bolt. */
         lv_obj_add_flag(s_bat_pct, LV_OBJ_FLAG_HIDDEN);
         lv_obj_clear_flag(s_bat_bolt, LV_OBJ_FLAG_HIDDEN);
-        lv_obj_set_style_bg_color(s_bat_fill, lv_color_hex(0x00d9ff), 0);
-        if (!s_bat_fill_anim) {
-            s_bat_fill_anim = true;
-            battery_fill_anim_start();
+
+        if (st.charging) {
+            lv_obj_set_style_bg_color(s_bat_fill, lv_color_hex(0x00d9ff), 0);
+            if (!s_bat_fill_anim) {
+                s_bat_fill_anim = true;
+                battery_fill_anim_start();
+            }
+        } else {
+            if (s_bat_fill_anim) {
+                s_bat_fill_anim = false;
+                lv_anim_delete(s_bat_fill, (lv_anim_exec_xcb_t)lv_obj_set_width);
+            }
+            int w = (42 * st.percent) / 100;
+            if (w < 3 && st.percent > 0) {
+                w = 3;
+            }
+            lv_obj_set_width(s_bat_fill, w);
+            lv_obj_set_style_bg_color(s_bat_fill, lv_color_hex(0x00d9ff), 0);
         }
     } else {
         if (s_bat_fill_anim) {
@@ -737,6 +753,7 @@ static void battery_refresh_cb(lv_timer_t *t)
             lv_anim_delete(s_bat_fill, (lv_anim_exec_xcb_t)lv_obj_set_width);
         }
         lv_obj_clear_flag(s_bat_pct, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_add_flag(s_bat_bolt, LV_OBJ_FLAG_HIDDEN);
 
         int w = (42 * st.percent) / 100;
         if (w < 3 && st.percent > 0) {
@@ -747,13 +764,6 @@ static void battery_refresh_cb(lv_timer_t *t)
                      : st.percent > 10 ? lv_color_hex(0xffb300)
                                        : lv_color_hex(0xff5252);
         lv_obj_set_style_bg_color(s_bat_fill, c, 0);
-
-        if (st.usb) {
-            /* External power but charge complete: steady bolt. */
-            lv_obj_clear_flag(s_bat_bolt, LV_OBJ_FLAG_HIDDEN);
-        } else {
-            lv_obj_add_flag(s_bat_bolt, LV_OBJ_FLAG_HIDDEN);
-        }
 
         char buf[8];
         snprintf(buf, sizeof(buf), "%d%%", st.percent);
