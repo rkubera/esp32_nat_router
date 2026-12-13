@@ -1,5 +1,10 @@
 # ESP32 NAT Router
 
+> **M5Stack Tab5 fork.** This branch adds a complete port to the M5Stack Tab5
+> (ESP32-P4 + ESP32-C6): on-device touch UI, battery gauge, C6 firmware
+> patching and a `c6fw` partition. See [Changes from upstream](#changes-from-upstream-m5stack-tab5-port)
+> below. The original ESP32/C3/C5/C6/S3 targets are unchanged.
+
 This is a firmware to use the ESP32 as WiFi NAT router. It routes between the network of the AP interface and the STA or ETH interface as uplink network. It can also work as a VPN router using WireGuard as uplink.
 
 ## Video
@@ -52,6 +57,110 @@ Starting from this code base I started several spin-off projects with slightly d
 - **OTA Updates**: Flash new firmware directly from the Web UI
 
 The maximum number of simultaniously connected WiFi clients is 8 (5 on the ESP32c3) due to RAM limitations (uses about 5KB per client). Each of the features: Web Interface, PCAP Capture, Wireguard VPN, SSH Console, WPA Enterprise and MQTT Home Assistant require several KB of additional RAM. So using all of them at once will probably burst the ESP32's ressources. Unused/disabled features are optimized for minimal to no RAM usage. Have a look at remaining heap size if in doubt.
+
+## Changes from upstream (M5Stack Tab5 port)
+
+<table>
+  <tr>
+    <td><img src="docs/tab5/home.png" width="250" alt="Tab5 status screen"></td>
+    <td><img src="docs/tab5/setup.png" width="250" alt="Tab5 setup screen"></td>
+    <td><img src="docs/tab5/vpn.png" width="250" alt="Tab5 VPN screen"></td>
+  </tr>
+  <tr>
+    <td align="center">Status, uplink AP and battery</td>
+    <td align="center">On-device setup</td>
+    <td align="center">WireGuard VPN</td>
+  </tr>
+</table>
+
+The Tab5 has no native Wi-Fi on the ESP32-P4. The router runs on the P4 and
+uses the ESP32-C6 as a Wi-Fi coprocessor through `esp_hosted` over SDIO. The
+P4 also drives the 720x1280 MIPI-DSI panel and the GT911 touch controller.
+
+### What is different
+
+- **Tab5 target and UI.** Portrait LVGL UI on the device: live status (AP
+  SSID/IP, connected clients, **uplink AP name and RSSI**, VPN state, byte
+  counters, uptime, battery), setup page, Wi-Fi scan with join dialog, VPN
+  page (SD import, manual setup, QR scan), power off, screen timeout and
+  wake-on-touch/IMU.
+- **Battery gauge.** INA226 on the battery rail, USB-C presence latched so a
+  full pack on USB is not treated as running on battery. The percentage is
+  hidden for the whole USB session. On battery the board powers off after
+  10 minutes without a client, and a critical pack triggers a double beep
+  every 3 minutes.
+- **Battery type is a build option** (menuconfig -> *Tab5 battery*). The
+  default is the standard Tab5 NP-F550 (2S Li-ion, 8.23 V full, 6.0 V
+  shutdown, as documented by M5Stack). A 2S LiPo option maps 4.20 V/cell
+  (8.40 V) full and 3.20 V/cell (6.40 V) empty. The gauge remains a voltage
+  estimate because the INA226 has no coulomb counter.
+- **VPN.** The VPN page reflects live state, applies changes without a reboot,
+  and the manual form matches the web UI fields (endpoint/port, tunnel IP,
+  netmask, DNS, MTU, enabled, kill switch, route all).
+- **Web UI.** The footer links to this fork. All upstream pages (config,
+  mappings, firewall, scan, VPN import/export, OTA upload) remain available.
+- **16 MB partition layout** (`partitions_tab5.csv`): `ota_0`/`ota_1` 4 MB each,
+  2 MB FAT storage, 128 KB coredump, and a 1.5 MB `c6fw` partition holding the
+  patched C6 image.
+
+### C6 firmware patching
+
+Upstream esp-hosted-mcu has a known overload bug
+([espressif/esp-hosted-mcu#221](https://github.com/espressif/esp-hosted-mcu/issues/221)):
+when the to-host queue fills, the slave blocks forever in
+`xQueueSend(..., portMAX_DELAY)` and the AP stops beaconing until power cycle.
+
+The C6 in this fork runs a patched esp_hosted **1.4.1** slave:
+
+- data-path queue waits are bounded (20 ms) and frames are dropped instead of
+  blocking the Wi-Fi task; SDIO TX slots use a 50 ms wait and drop,
+- `TX_BA_WIN`/`RX_BA_WIN` are 32 and static RX buffers 16,
+- the reported esp_hosted version stays **1.4.1**, so other hosts do not
+  reject or misinterpret the firmware.
+
+To distinguish the patched build without changing the version, the slave adds
+a `TB5P` marker TLV to the `INIT` event. Other hosts skip unknown TLVs by
+length; this host latches a flag and reports `C6 patches: active (Tab5)` in
+`show status`.
+
+The P4 patches an old C6 automatically on boot:
+
+1. query the C6 version and wait for the marker,
+2. act only if the C6 reports **1.4.1 without the marker**; newer or older
+   versions are left untouched,
+3. read the image from the P4's `c6fw` partition and send it over the
+   esp_hosted RPC OTA path (SDIO only, no HTTP server, no USB cable),
+4. validate the image first (ESP32-C6 header plus the SHA-256 appended by
+   ESP-IDF) so a partially flashed partition is never sent,
+5. restart the host once; the next boot sees the marker and does nothing.
+
+Power loss during the transfer is safe: OTA writes only the inactive C6 slot
+and the OTA metadata is switched after validation. On the next power-up the
+P4 simply retries; after a panic/WDT/brownout it skips one boot to break a
+possible loop. The image, a factory rollback app and a patch script are in
+`firmware_c6_patched/` (see its README).
+
+### Building and flashing the Tab5
+
+Requirements: ESP-IDF 5.5.2 and internet access on the first build (the
+component manager fetches esp_hosted, LVGL, the Tab5 BSP, etc.).
+
+```bash
+git clone https://github.com/rkubera/esp32_nat_router.git
+cd esp32_nat_router
+./flash_tab5.sh                 # auto-detects /dev/cu.usbmodem*
+./flash_tab5.sh /dev/cu.usbmodem101
+```
+
+The script generates `sdkconfig.tab5` from the tracked defaults if it does not
+exist, builds the P4 app, repackages the C6 image into `c6fw` and flashes the
+bootloader, partition table, app and C6 image in one pass. `MONITOR=1
+./flash_tab5.sh` opens the monitor afterwards. To select the battery type run
+`idf.py -B build_tab5 -D SDKCONFIG=sdkconfig.tab5 menuconfig` and open
+*Tab5 battery*.
+
+A web OTA updates the P4 app only; the `c6fw` partition is created by the USB
+flash above and is intentionally not rewritten by web updates.
 
 ## First Boot
 

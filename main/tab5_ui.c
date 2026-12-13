@@ -972,7 +972,7 @@ static void build_setup(void)
     lv_obj_t *cdev = mk_card(s_content, 670, 300);
     mk_label(cdev, "Device", &lv_font_montserrat_32, lv_color_hex(0x00d9ff), 10, 8);
     lv_obj_t *rb = lv_button_create(cdev);
-    lv_obj_set_size(rb, 320, 80);
+    lv_obj_set_size(rb, 300, 80);
     lv_obj_set_pos(rb, 10, 70);
     lv_obj_set_style_bg_color(rb, lv_color_hex(0x7f1d1d), 0);
     lv_obj_set_style_radius(rb, 16, 0);
@@ -984,8 +984,8 @@ static void build_setup(void)
     lv_obj_center(rbl);
 
     lv_obj_t *fbtn = lv_button_create(cdev);
-    lv_obj_set_size(fbtn, 320, 80);
-    lv_obj_set_pos(fbtn, 350, 70);
+    lv_obj_set_size(fbtn, 300, 80);
+    lv_obj_set_pos(fbtn, 330, 70);
     lv_obj_set_style_bg_color(fbtn, lv_color_hex(0x4b1d1d), 0);
     lv_obj_set_style_radius(fbtn, 16, 0);
     lv_obj_add_event_cb(fbtn, config_factory_cb, LV_EVENT_CLICKED, NULL);
@@ -1230,6 +1230,8 @@ static void clear_index_ptrs(void)
 static volatile int s_rssi_cache;
 static volatile bool s_rssi_cache_ok;
 static volatile bool s_rssi_cache_ap;
+static char s_rssi_ssid[33];          /* SSID of the AP the uplink uses */
+static portMUX_TYPE s_rssi_mux = portMUX_INITIALIZER_UNLOCKED;
 
 /* Keep the uplink RSSI query off the LVGL task: esp_wifi_sta_get_ap_info()
  * is a blocking RPC and can take seconds when the C6 is busy. */
@@ -1242,6 +1244,12 @@ static void wifi_rssi_task(void *arg)
             s_rssi_cache = ap.rssi;
             s_rssi_cache_ok = true;
             s_rssi_cache_ap = true;
+            char ssid[33];
+            memcpy(ssid, ap.ssid, 32);
+            ssid[32] = '\0';
+            taskENTER_CRITICAL(&s_rssi_mux);
+            memcpy(s_rssi_ssid, ssid, sizeof(s_rssi_ssid));
+            taskEXIT_CRITICAL(&s_rssi_mux);
         } else {
             s_rssi_cache_ok = false;
         }
@@ -1275,10 +1283,20 @@ static void index_refresh_cb(lv_timer_t *t)
     int rssi = 0;
     bool rssi_ok = false;
     if (ap_connect) {
+        char uplink_ssid[sizeof(s_rssi_ssid)] = "";
+        taskENTER_CRITICAL(&s_rssi_mux);
+        memcpy(uplink_ssid, s_rssi_ssid, sizeof(uplink_ssid));
+        taskEXIT_CRITICAL(&s_rssi_mux);
         if (s_rssi_cache_ok) {
             rssi = s_rssi_cache;
             rssi_ok = true;
-            snprintf(buf, sizeof(buf), "Connected  %d dBm", rssi);
+            if (uplink_ssid[0]) {
+                snprintf(buf, sizeof(buf), "%.24s  %d dBm", uplink_ssid, rssi);
+            } else {
+                snprintf(buf, sizeof(buf), "Connected  %d dBm", rssi);
+            }
+        } else if (uplink_ssid[0]) {
+            snprintf(buf, sizeof(buf), "%.28s", uplink_ssid);
         } else {
             snprintf(buf, sizeof(buf), "Connected");
         }
