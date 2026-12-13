@@ -48,7 +48,7 @@ small { display: block; color: #888; font-size: 0.85rem; margin-top: 0.5rem; lin
 var qs = window.location.search.substr(1);\
 if (qs.indexOf('vpn_enabled=') !== -1 || qs.indexOf('vpn_privkey=') !== -1) {\
 document.getElementById('container').style.display = 'none';\
-document.body.innerHTML ='<div id=\"container\"><h1>WireGuard VPN</h1><p style=\"text-align:center; margin: 2rem 0; color: #00d9ff;\">Settings saved! Rebooting...</p></div>';\
+document.body.innerHTML ='<div id=\"container\"><h1>WireGuard VPN</h1><p style=\"text-align:center; margin: 2rem 0; color: #00d9ff;\">Settings saved! Applying...</p></div>';\
 setTimeout(\"location.href = '/'\", 10000);\
 }\
 </script>"
@@ -56,9 +56,9 @@ setTimeout(\"location.href = '/'\", 10000);\
 /* Import section - paste a standard WireGuard .conf */
 #define VPN_CHUNK_IMPORT "\
 <h2>Import Config</h2>\
-<p style='color:#888; font-size:0.85rem; margin-bottom:0.5rem;'>Paste a WireGuard .conf. The fields below are filled and the device reboots.</p>\
+<p style='color:#888; font-size:0.85rem; margin-bottom:0.5rem;'>Paste a WireGuard .conf. The fields below are filled and applied live.</p>\
 <textarea id='wgconf' rows='9' placeholder='[Interface]&#10;PrivateKey = ...&#10;Address = 10.2.0.2/32&#10;DNS = 10.2.0.1&#10;&#10;[Peer]&#10;PublicKey = ...&#10;Endpoint = host:51820&#10;AllowedIPs = 0.0.0.0/0'></textarea>\
-<button type='button' class='ok-button' onclick='importWg()'>Import &amp; Reboot</button>\
+<button type='button' class='ok-button' onclick='importWg()'>Import &amp; Apply</button>\
 <div id='wgmsg' style='margin-top:0.5rem; font-size:0.9rem;'></div>\
 <script>\
 function importWg(){\
@@ -67,7 +67,7 @@ var m=document.getElementById('wgmsg');\
 if(!t.trim()){m.style.color='#ff5252';m.textContent='Paste a config first.';return;}\
 m.style.color='#00d9ff';m.textContent='Importing...';\
 fetch('/api/vpn-import',{method:'POST',body:t}).then(function(r){return r.json();}).then(function(d){\
-if(d.ok){m.style.color='#4caf50';m.textContent=d.msg;setTimeout(function(){location.href='/';},10000);}\
+if(d.ok){m.style.color='#4caf50';m.textContent=d.msg;setTimeout(function(){location.href='/vpn';},2500);}\
 else{m.style.color='#ff5252';m.textContent=d.msg||'Import failed';}\
 }).catch(function(){m.style.color='#ff5252';m.textContent='Request failed';});\
 }\
@@ -80,7 +80,7 @@ else{m.style.color='#ff5252';m.textContent=d.msg||'Import failed';}\
 <table>"
 
 #define VPN_CHUNK_FORM_CLOSE "\
-<tr><td></td><td><input type='submit' value='Save &amp; Reboot' class='ok-button'/></td></tr>\
+<tr><td></td><td><input type='submit' value='Save &amp; Apply' class='ok-button'/></td></tr>\
 </table>\
 </form>"
 

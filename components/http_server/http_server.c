@@ -54,6 +54,16 @@
 
 static const char *TAG = "HTTPServer";
 
+/* Reload the WireGuard globals from NVS and (dis)connect live, without a
+ * reboot.  Runs in its own task because esp_wireguard_init() is heavy. */
+static void vpn_apply_web_task(void *arg)
+{
+    (void)arg;
+    esp_err_t err = vpn_reload();
+    ESP_LOGI(TAG, "VPN live apply: %s", esp_err_to_name(err));
+    vTaskDelete(NULL);
+}
+
 /* Stream one HTTP chunk and abort the handler immediately if the send fails.
  *
  * httpd_resp_send_chunk() blocks up to config.send_wait_timeout when the client
@@ -985,8 +995,12 @@ static esp_err_t vpn_import_handler(httpd_req_t *req)
 
     httpd_resp_set_type(req, "application/json");
     if (err == ESP_OK) {
-        httpd_resp_send(req, "{\"ok\":true,\"msg\":\"WireGuard config imported. Rebooting...\"}", HTTPD_RESP_USE_STRLEN);
-        esp_timer_start_once(restart_timer, 3000000);
+        if (xTaskCreate(vpn_apply_web_task, "vpn_apply", 12288, NULL, 5, NULL) != pdPASS) {
+            httpd_resp_send(req, "{\"ok\":true,\"msg\":\"WireGuard config imported. Restarting...\"}", HTTPD_RESP_USE_STRLEN);
+            esp_timer_start_once(restart_timer, 3000000);
+        } else {
+            httpd_resp_send(req, "{\"ok\":true,\"msg\":\"WireGuard config imported. Applying...\"}", HTTPD_RESP_USE_STRLEN);
+        }
     } else {
         httpd_resp_send(req, "{\"ok\":false,\"msg\":\"Import failed: need PrivateKey, PublicKey, Endpoint and Address\"}", HTTPD_RESP_USE_STRLEN);
     }
@@ -3622,8 +3636,11 @@ static esp_err_t vpn_get_handler(httpd_req_t *req)
 
                     nvs_commit(nvs);
                     nvs_close(nvs);
-                    ESP_LOGI(TAG, "VPN settings saved, scheduling restart");
-                    esp_timer_start_once(restart_timer, 500000);
+                    ESP_LOGI(TAG, "VPN settings saved, applying live");
+                    if (xTaskCreate(vpn_apply_web_task, "vpn_apply", 12288, NULL, 5, NULL) != pdPASS) {
+                        ESP_LOGE(TAG, "Failed to start VPN apply task, restarting");
+                        esp_timer_start_once(restart_timer, 500000);
+                    }
                 }
             }
 
