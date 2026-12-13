@@ -30,6 +30,9 @@ static const char *TAG = "tab5_power";
 static i2c_master_dev_handle_t s_ina;
 static int s_soc = -1;    /* last state of charge measured on battery */
 static int s_idle_ticks = 0; /* USB present but no charge current */
+static bool s_usb_present = false; /* latched USB presence */
+static bool s_usb_known = false;
+static int s_discharge_ticks = 0;
 
 static bool ina_write16(uint8_t reg, uint16_t val)
 {
@@ -99,14 +102,40 @@ void tab5_power_read(tab5_power_state_t *st)
 
     st->voltage = (float)bus_raw * 0.00125f;
     st->current = (float)(int16_t)cur_raw * 0.0003f;
-    st->usb = bsp_usb_c_detect();
+
+    /* USB presence must not depend on charge current alone: when the pack
+     * reaches 100% the charger stops and PI4IOE2 bit 6 can drop, which used
+     * to look like "on battery" and armed the 10-minute auto power-off.
+     * Latch USB on detection/charging and clear it only on a clear
+     * discharge current (the board is actually running from the pack). */
+    bool detect = bsp_usb_c_detect();
+    bool charging_now = st->current < -0.02f;
+    bool discharging_now = st->current > 0.10f;
+    if (!s_usb_known) {
+        /* First sample: only a real discharge proves we are on battery. */
+        s_usb_present = detect || !discharging_now;
+        s_usb_known = true;
+        s_discharge_ticks = 0;
+    } else if (detect || charging_now) {
+        s_usb_present = true;
+        s_discharge_ticks = 0;
+    } else if (discharging_now) {
+        /* Clear the latch only after a sustained discharge: at 100% the
+         * charger may stop and the rail can look idle for a moment. */
+        if (++s_discharge_ticks >= 5) {
+            s_usb_present = false;
+        }
+    } else {
+        s_discharge_ticks = 0;
+    }
+    st->usb = s_usb_present;
 
     /* While charging the charger holds the rail above the pack's resting
      * voltage, so deriving the SoC from it would make the gauge jump when
      * USB is plugged in. Keep the last on-battery value while current flows
      * into the pack; once the charge current stops (USB still present) the
      * pack is full, so latch 100%. */
-    bool charging = st->current < -0.02f;
+    bool charging = charging_now;
     bool external = st->usb || charging;
     if (external) {
         if (charging) {
