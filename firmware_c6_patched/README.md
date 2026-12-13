@@ -34,7 +34,11 @@ The P4 keeps this image in its `c6fw` flash partition
 boot, auto-OTAs a C6 that reports 1.4.1 without the TB5P
 marker. Newer/older C6 versions are left untouched. The transfer uses
 the esp_hosted RPC OTA path over SDIO (`esp_hosted_slave_ota_buf`), so
-no HTTP server, WiFi link or USB cable is involved.
+no HTTP server, WiFi link or USB cable is involved. Before sending, the
+host checks the image header (ESP32-C6 chip id) and the app SHA-256
+appended to the image; a partially flashed `c6fw` partition is skipped
+instead of being written to the C6. A one-boot NVS backoff flag prevents
+a reset during the update from turning into a patch/reboot loop.
 
 ## OTA from the Tab5 (no USB-TTL)
 

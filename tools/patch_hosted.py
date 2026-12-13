@@ -361,32 +361,32 @@ if old in ih:
     print("patched marker enum", flush=True)
 
 tdrv_text = tdrv.read_text() if tdrv.exists() else ""
-if "hosted_c6_patched" in tdrv_text:
-    tdrv_text = ""  # marker already installed
-old = "static char chip_type = ESP_PRIV_FIRMWARE_CHIP_UNRECOGNIZED;"
-new = ("static char chip_type = ESP_PRIV_FIRMWARE_CHIP_UNRECOGNIZED;\n"
-       "bool hosted_c6_patched = false; /* set from the Tab5 marker TLV */")
-if old in tdrv_text:
-    tdrv_text = tdrv_text.replace(old, new, 1)
-old = "\tpos = evt_buf;\n\tESP_LOGD(TAG, \"Init event length: %u\", len);"
-new = "\thosted_c6_patched = false;\n\tpos = evt_buf;\n\tESP_LOGD(TAG, \"Init event length: %u\", len);"
-if old in tdrv_text:
-    tdrv_text = tdrv_text.replace(old, new, 1)
-old = ("\t\t} else if (*pos == ESP_PRIV_TX_Q_SIZE) {\n"
-       "\t\t\tESP_LOGD(TAG, \"slave tx queue size: %u\", *(pos + 2));\n"
-       "\t\t} else {")
-new = ("\t\t} else if (*pos == ESP_PRIV_TX_Q_SIZE) {\n"
-       "\t\t\tESP_LOGD(TAG, \"slave tx queue size: %u\", *(pos + 2));\n"
-       "\t\t} else if (*pos == ESP_PRIV_FW_MARKER) {\n"
-       "\t\t\tif (tag_len >= 4 && pos[2] == 'T' && pos[3] == 'B' &&\n"
-       "\t\t\t    pos[4] == '5' && pos[5] == 'P') {\n"
-       "\t\t\t\thosted_c6_patched = true;\n"
-       "\t\t\t\tESP_LOGI(TAG, \"C6 firmware: Tab5 patches detected\");\n"
-       "\t\t\t}\n"
-       "\t\t} else {")
-if old in tdrv_text:
-    tdrv_text = tdrv_text.replace(old, new, 1)
-    print("patched marker parser", flush=True)
+marker_done = "hosted_c6_patched" in tdrv_text
+if not marker_done:
+    old = "static char chip_type = ESP_PRIV_FIRMWARE_CHIP_UNRECOGNIZED;"
+    new = ("static char chip_type = ESP_PRIV_FIRMWARE_CHIP_UNRECOGNIZED;\n"
+           "bool hosted_c6_patched = false; /* set from the Tab5 marker TLV */")
+    if old in tdrv_text:
+        tdrv_text = tdrv_text.replace(old, new, 1)
+    old = "\tpos = evt_buf;\n\tESP_LOGD(TAG, \"Init event length: %u\", len);"
+    new = "\thosted_c6_patched = false;\n\tpos = evt_buf;\n\tESP_LOGD(TAG, \"Init event length: %u\", len);"
+    if old in tdrv_text:
+        tdrv_text = tdrv_text.replace(old, new, 1)
+    old = ("\t\t} else if (*pos == ESP_PRIV_TX_Q_SIZE) {\n"
+           "\t\t\tESP_LOGD(TAG, \"slave tx queue size: %u\", *(pos + 2));\n"
+           "\t\t} else {")
+    new = ("\t\t} else if (*pos == ESP_PRIV_TX_Q_SIZE) {\n"
+           "\t\t\tESP_LOGD(TAG, \"slave tx queue size: %u\", *(pos + 2));\n"
+           "\t\t} else if (*pos == ESP_PRIV_FW_MARKER) {\n"
+           "\t\t\tif (tag_len >= 4 && pos[2] == 'T' && pos[3] == 'B' &&\n"
+           "\t\t\t    pos[4] == '5' && pos[5] == 'P') {\n"
+           "\t\t\t\thosted_c6_patched = true;\n"
+           "\t\t\t\tESP_LOGI(TAG, \"C6 firmware: Tab5 patches detected\");\n"
+           "\t\t\t}\n"
+           "\t\t} else {")
+    if old in tdrv_text:
+        tdrv_text = tdrv_text.replace(old, new, 1)
+        print("patched marker parser", flush=True)
 if tdrv.exists():
     tdrv.write_text(tdrv_text)
 

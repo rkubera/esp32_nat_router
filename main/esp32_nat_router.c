@@ -35,6 +35,8 @@
 #include "nvs_flash.h"
 #include "esp_ota_ops.h"
 #include "esp_partition.h"
+#include "esp_app_format.h"
+#include "mbedtls/sha256.h"
 #include "esp_heap_caps.h"
 #if CONFIG_IDF_TARGET_ESP32P4
 #include "esp_hosted_api.h"
@@ -1299,27 +1301,93 @@ esp_err_t antenna_switch_set(int gpio, int state, int en_gpio)
 #if CONFIG_IDF_TARGET_ESP32P4
 /* On boot, patch an old unpatched 1.4.1 C6 from the P4's c6fw partition.
  * Never touch another version, and never re-patch when the TB5P marker is
- * already present. The image transfer is pure SDIO (RPC OTA). */
+ * already present. The image is validated first and transferred over SDIO
+ * with the RPC OTA path, so a corrupt partition can never be pushed to the
+ * C6. A one-boot backoff flag stops a reboot during the update from turning
+ * into an endless patch/reboot loop. */
+#define C6_TRY_KEY "c6p_try"
+
+static bool c6_try_pending(void)
+{
+    nvs_handle_t h;
+    uint8_t v = 0;
+    if (nvs_open(PARAM_NAMESPACE, NVS_READONLY, &h) == ESP_OK) {
+        nvs_get_u8(h, C6_TRY_KEY, &v);
+        nvs_close(h);
+    }
+    return v == 1;
+}
+
+static void c6_try_set(bool on)
+{
+    nvs_handle_t h;
+    if (nvs_open(PARAM_NAMESPACE, NVS_READWRITE, &h) != ESP_OK)
+        return;
+    if (on)
+        nvs_set_u8(h, C6_TRY_KEY, 1);
+    else
+        nvs_erase_key(h, C6_TRY_KEY);
+    nvs_commit(h);
+    nvs_close(h);
+}
+
+/* An IDF app image ends with SHA-256 of everything before it. Checking the
+ * header and that hash means a partially flashed c6fw partition is caught
+ * here instead of being written to the C6. */
+static bool c6_image_valid(const uint8_t *img, size_t len)
+{
+    if (len < sizeof(esp_image_header_t) + 32)
+        return false;
+    const esp_image_header_t *h = (const esp_image_header_t *)img;
+    if (h->magic != ESP_IMAGE_HEADER_MAGIC || h->chip_id != ESP_CHIP_ID_ESP32C6)
+        return false;
+    if (h->segment_count == 0 || h->segment_count > 16)
+        return false;
+
+    uint8_t digest[32];
+    if (mbedtls_sha256(img, len - 32, digest, 0) != 0)
+        return false;
+    return memcmp(digest, img + len - 32, sizeof(digest)) == 0;
+}
+
 static void c6_autopatch_task(void *arg)
 {
     (void)arg;
     vTaskDelay(pdMS_TO_TICKS(4000));
 
     esp_hosted_coprocessor_fwver_t v;
-    if (esp_hosted_get_coprocessor_fwversion(&v) != ESP_OK) {
+    esp_err_t err = ESP_FAIL;
+    for (int i = 0; i < 5; i++) {
+        err = esp_hosted_get_coprocessor_fwversion(&v);
+        if (err == ESP_OK)
+            break;
+        vTaskDelay(pdMS_TO_TICKS(2000));
+    }
+    if (err != ESP_OK) {
         ESP_LOGW(TAG, "C6 version query failed; not auto-patching");
         vTaskDelete(NULL);
         return;
     }
     if (hosted_c6_patched) {
+        c6_try_set(false);
         ESP_LOGI(TAG, "C6 firmware %u.%u.%u already patched",
                  (unsigned)v.major1, (unsigned)v.minor1, (unsigned)v.patch1);
         vTaskDelete(NULL);
         return;
     }
     if (!(v.major1 == 1 && v.minor1 == 4 && v.patch1 == 1)) {
+        c6_try_set(false);
         ESP_LOGW(TAG, "C6 firmware %u.%u.%u is not 1.4.1; leaving it untouched",
                  (unsigned)v.major1, (unsigned)v.minor1, (unsigned)v.patch1);
+        vTaskDelete(NULL);
+        return;
+    }
+
+    if (c6_try_pending()) {
+        /* We rebooted while the previous attempt was in flight. Back off
+         * once so a failing update cannot reboot the board in a loop. */
+        c6_try_set(false);
+        ESP_LOGE(TAG, "C6 auto-patch did not finish last boot; skipping this boot");
         vTaskDelete(NULL);
         return;
     }
@@ -1350,11 +1418,20 @@ static void c6_autopatch_task(void *arg)
         vTaskDelete(NULL);
         return;
     }
+    if (!c6_image_valid(buf, len)) {
+        ESP_LOGE(TAG, "c6fw image failed validation; not flashing the C6");
+        free(buf);
+        vTaskDelete(NULL);
+        return;
+    }
 
+    c6_try_set(true);
     ESP_LOGW(TAG, "C6 1.4.1 unpatched: auto-patching %u bytes over SDIO",
              (unsigned)len);
     esp_hosted_slave_ota_buf(buf, len);
 
+    /* Only reachable if the update failed before its own restart. */
+    c6_try_set(false);
     ESP_LOGE(TAG, "C6 auto-patch failed");
     free(buf);
     vTaskDelete(NULL);
