@@ -1280,12 +1280,23 @@ static void index_refresh_cb(lv_timer_t *t)
         snprintf(buf, sizeof(buf), "Disconnected");
     }
     lv_label_set_text(v_vpn, buf);
+
+    /* Green "On" only when the tunnel is actually up. While the VPN is
+     * enabled but still handshaking, show a neutral pending state. */
+    bool vpn_up = vpn_enabled && vpn_is_connected();
     if (v_vpn_nav != NULL) {
-        lv_label_set_text(v_vpn_nav, vpn_enabled ? "VPN (On)" : "VPN (Off)");
+        if (vpn_up) {
+            lv_label_set_text(v_vpn_nav, "VPN (On)");
+        } else if (vpn_enabled) {
+            lv_label_set_text(v_vpn_nav, "VPN (Pending)");
+        } else {
+            lv_label_set_text(v_vpn_nav, "VPN (Off)");
+        }
     }
     if (v_vpn_nav_btn != NULL) {
         lv_obj_set_style_bg_color(v_vpn_nav_btn,
-                                  vpn_enabled ? lv_color_hex(0x1f5f4a) : lv_color_hex(0x5e2a2a), 0);
+                                  vpn_up ? lv_color_hex(0x1f5f4a) :
+                                  (vpn_enabled ? lv_color_hex(0x8a5a00) : lv_color_hex(0x5e2a2a)), 0);
     }
 
     char s[16], r[16];
@@ -1374,10 +1385,13 @@ static void build_index(void)
 
     mk_nav_button(s_content, "Setup", PAGE_SETUP, lv_color_hex(0x0f3460), 0, 660);
     mk_nav_button(s_content, "Scan", PAGE_SCAN, lv_color_hex(0x145374), 237, 660);
+    bool vpn_up_now = vpn_enabled && vpn_is_connected();
     lv_obj_t *vpn_btn = mk_nav_button(s_content,
-                                      vpn_enabled ? "VPN (On)" : "VPN (Off)",
+                                      vpn_up_now ? "VPN (On)" :
+                                      (vpn_enabled ? "VPN (Pending)" : "VPN (Off)"),
                                       PAGE_VPN,
-                                      vpn_enabled ? lv_color_hex(0x1f5f4a) : lv_color_hex(0x5e2a2a),
+                                      vpn_up_now ? lv_color_hex(0x1f5f4a) :
+                                      (vpn_enabled ? lv_color_hex(0x8a5a00) : lv_color_hex(0x5e2a2a)),
                                       474, 660);
     v_vpn_nav_btn = vpn_btn;
     v_vpn_nav = lv_obj_get_child(vpn_btn, 0);
