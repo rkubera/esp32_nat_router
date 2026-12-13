@@ -681,6 +681,15 @@ static void imu_wake_task(void *arg)
     }
 }
 
+static void low_bat_beep_task(void *arg)
+{
+    (void)arg;
+    tab5_beep(150, 1800);
+    vTaskDelay(pdMS_TO_TICKS(180));
+    tab5_beep(150, 1800);
+    vTaskDelete(NULL);
+}
+
 static void battery_refresh_cb(lv_timer_t *t)
 {
     (void)t;
@@ -692,12 +701,12 @@ static void battery_refresh_cb(lv_timer_t *t)
 
     /* On USB the router never sleeps. On battery, power the board off
      * completely after 10 minutes without a single AP client. */
-    /* Critical battery warning: one short beep per minute on battery. */
+    /* Critical battery warning: double beep every 3 minutes on battery. */
     if (!st.usb && st.percent <= 10) {
         s_low_bat_s += 2;   /* timer period is 2 s */
-        if (s_low_bat_s >= 60) {
+        if (s_low_bat_s >= 180) {
             s_low_bat_s = 0;
-            tab5_beep(150, 1800);
+            xTaskCreate(low_bat_beep_task, "bat_beep", 4096, NULL, 4, NULL);
         }
     } else {
         s_low_bat_s = 0;
