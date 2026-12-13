@@ -12,7 +12,7 @@ typedef struct {
     float current;   /* A, positive = discharging, negative = charging */
     bool usb;        /* USB-C present / charging */
     bool charging;   /* current is flowing into the pack */
-    int percent;     /* 0..100 from the 2S pack voltage */
+    int percent;     /* 0..100, from the pack voltage and battery type */
 } tab5_power_state_t;
 
 /* Set up the INA226 battery monitor (no-op if the bus is unavailable). */

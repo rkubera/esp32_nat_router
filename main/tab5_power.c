@@ -1,12 +1,28 @@
 /* Battery gauge for the M5Stack Tab5.
  *
  * The Tab5 carries an INA226 (I2C 0x41) on the battery rail with a 5 mOhm
- * shunt: bus voltage = pack voltage (2S, 6.0 V empty .. 8.23 V full) and a
- * positive current means the pack is discharging.  USB-C presence comes from
- * the PI4IOE2 expender (bit 6), exposed by the BSP as bsp_usb_c_detect().
+ * shunt: bus voltage = pack voltage and a positive current means the pack
+ * is discharging. USB-C presence comes from the PI4IOE2 expender (bit 6),
+ * exposed by the BSP as bsp_usb_c_detect().
+ *
+ * The pack chemistry is selected at build time (menuconfig -> Tab5 battery):
+ *   - standard NP-F550 (2S Li-ion): M5 documents 8.23 V full, 6.0 V shutdown;
+ *   - 2S LiPo: 4.20 V/cell full (8.40 V), 3.20 V/cell empty (6.40 V).
+ * There is no coulomb counter, so the percentage is a linear estimate
+ * between those two endpoints.
  */
 #include "sdkconfig.h"
 #include "tab5_power.h"
+
+#if CONFIG_TAB5_BATTERY_LIPO_2S
+#define BAT_TYPE_NAME   "2S LiPo"
+#define BAT_FULL_V      8.40f
+#define BAT_EMPTY_V     6.40f
+#else
+#define BAT_TYPE_NAME   "standard NP-F550"
+#define BAT_FULL_V      8.23f
+#define BAT_EMPTY_V     6.00f
+#endif
 
 #if CONFIG_IDF_TARGET_ESP32P4
 
@@ -77,12 +93,13 @@ void tab5_power_init(void)
     /* The BSP leaves CHG_EN low; enable the charger so a connected USB-C
      * supply actually charges the pack (and reports its status). */
     bsp_set_charge_en(true);
-    ESP_LOGI(TAG, "INA226 ready");
+    ESP_LOGI(TAG, "INA226 ready, battery: %s (%.2f..%.2f V)",
+             BAT_TYPE_NAME, BAT_EMPTY_V, BAT_FULL_V);
 }
 
 static int soc_from_voltage(float v)
 {
-    float pct = (v - 6.0f) / (8.23f - 6.0f) * 100.0f;
+    float pct = (v - BAT_EMPTY_V) / (BAT_FULL_V - BAT_EMPTY_V) * 100.0f;
     if (pct < 0.0f) pct = 0.0f;
     if (pct > 100.0f) pct = 100.0f;
     return (int)(pct + 0.5f);
@@ -161,7 +178,7 @@ void tab5_power_read(tab5_power_state_t *st)
 void tab5_power_init(void) {}
 static int soc_from_voltage(float v)
 {
-    float pct = (v - 6.0f) / (8.23f - 6.0f) * 100.0f;
+    float pct = (v - BAT_EMPTY_V) / (BAT_FULL_V - BAT_EMPTY_V) * 100.0f;
     if (pct < 0.0f) pct = 0.0f;
     if (pct > 100.0f) pct = 100.0f;
     return (int)(pct + 0.5f);

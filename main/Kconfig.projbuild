@@ -52,6 +52,24 @@ menu "NAT Router Uplink"
 
 endmenu
 
+menu "Tab5 battery"
+
+    choice TAB5_BATTERY_TYPE
+        prompt "Battery type"
+        default TAB5_BATTERY_STANDARD
+        depends on IDF_TARGET_ESP32P4
+        help
+            Selects the voltage range used to estimate the state of charge
+            from the INA226 bus voltage. The standard Tab5 pack is the
+            removable NP-F550 (2S Li-ion, 8.23 V full, 6.0 V shutdown).
+        config TAB5_BATTERY_STANDARD
+            bool "Standard Tab5 battery (NP-F550, 7.4 V 2000 mAh)"
+        config TAB5_BATTERY_LIPO_2S
+            bool "2S LiPo pack (4.20 V/cell full, 3.20 V/cell empty)"
+    endchoice
+
+endmenu
+
 menu "MQTT Home Assistant"
 
     config MQTT_HOMEASSISTANT
