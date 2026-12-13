@@ -186,6 +186,26 @@ if old in text:
     text = text.replace(old, new, 1)
     print("patched stream packet leak", flush=True)
 
+# 9. Do not restart the P4 when an SDIO interrupt-register read fails; retry.
+old = (
+    "\t\t\tESP_LOGE(TAG, \"failed to read interrupt register\");\n"
+    "\n"
+    "\t\t\tSDIO_DRV_UNLOCK();\n"
+    "\t\t\tESP_LOGI(TAG, \"Host is reseting itself, to avoid any sdio race condition\");\n"
+    "\t\t\tg_h.funcs->_h_restart_host();\n"
+    "\t\t\tcontinue;\n"
+)
+new = (
+    "\t\t\tESP_LOGE(TAG, \"failed to read interrupt register, retrying\");\n"
+    "\n"
+    "\t\t\tSDIO_DRV_UNLOCK();\n"
+    "\t\t\tg_h.funcs->_h_msleep(50);\n"
+    "\t\t\tcontinue;\n"
+)
+if old in text:
+    text = text.replace(old, new, 1)
+    print("patched read intr no restart", flush=True)
+
 # 3. sdio_write_task stale handle: reset tx_needed for every dequeued msg.
 old = (
     "\t\tif (g_h.funcs->_h_dequeue_item(to_slave_queue[PRIO_Q_SERIAL], &buf_handle, 0))\n"
