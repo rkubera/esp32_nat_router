@@ -125,3 +125,11 @@ CONFIG_WIFI_RMT_TX_BA_WIN=32
 CONFIG_WIFI_RMT_STATIC_RX_BUFFER_NUM=16
 CONFIG_ESP_HOSTED_SDIO_TX_Q_SIZE=32
 CONFIG_ESP_HOSTED_SDIO_RX_Q_SIZE=32
+
+# Keep internal RAM for DMA. The esp_hosted SDIO host preallocates two 32 KB
+# streaming RX buffers and allocates per-frame DMA buffers (64-byte aligned);
+# with the 32 KB default the internal DMA heap fragmented and frames were
+# dropped ("Failed to allocate ... packet buffer").
+CONFIG_SPIRAM_MALLOC_RESERVE_INTERNAL=98304
+# Let lwIP/WiFi allocations use PSRAM when possible, freeing internal RAM.
+CONFIG_SPIRAM_TRY_ALLOCATE_WIFI_LWIP=y

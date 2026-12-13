@@ -390,6 +390,33 @@ if not marker_done:
 if tdrv.exists():
     tdrv.write_text(tdrv_text)
 
+# 3b. RX queue backpressure: bounded queue wait, drop and free the DMA
+#     buffer instead of blocking the SDIO read task (and never leaking it).
+old = (
+    "\tg_h.funcs->_h_queue_item(from_slave_queue[pkt_prio], &buf_handle, HOSTED_BLOCK_MAX);\n"
+    "\tg_h.funcs->_h_post_semaphore(sem_from_slave_queue);\n"
+    "\n"
+    "\treturn ESP_OK;\n"
+    "}"
+)
+new = (
+    "\tif (g_h.funcs->_h_queue_item(from_slave_queue[pkt_prio], &buf_handle,\n"
+    "\t\t\tpdMS_TO_TICKS(50)) != RET_OK) {\n"
+    "\t\t/* The queue is full: never block the SDIO read task forever on it\n"
+    "\t\t * (that stalls the link) and never leak the DMA buffer either. */\n"
+    "\t\tESP_LOGD(TAG, \"rx queue full, dropping %u byte frame\", (unsigned)len);\n"
+    "\t\tsdio_buffer_free(rxbuff);\n"
+    "\t\treturn ESP_FAIL;\n"
+    "\t}\n"
+    "\tg_h.funcs->_h_post_semaphore(sem_from_slave_queue);\n"
+    "\n"
+    "\treturn ESP_OK;\n"
+    "}"
+)
+if old in text:
+    text = text.replace(old, new, 1)
+    print("patched rx queue backpressure", flush=True)
+
 # 4. TX allocation failure must not assert (mempool OOM under load).
 tdrv_text = tdrv.read_text() if tdrv.exists() else ""
 
