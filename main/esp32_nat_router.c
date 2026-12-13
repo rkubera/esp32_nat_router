@@ -1384,12 +1384,21 @@ static void c6_autopatch_task(void *arg)
     }
 
     if (c6_try_pending()) {
-        /* We rebooted while the previous attempt was in flight. Back off
-         * once so a failing update cannot reboot the board in a loop. */
+        /* The flag means a previous attempt was cut short. A clean power-on
+         * or software reset is what a power cut or a manual reboot looks
+         * like: just retry. A panic/WDT/brownout means the update itself
+         * keeps crashing the host, so skip this boot to break the loop. */
+        esp_reset_reason_t rr = esp_reset_reason();
+        bool abnormal = rr == ESP_RST_PANIC || rr == ESP_RST_INT_WDT ||
+                        rr == ESP_RST_TASK_WDT || rr == ESP_RST_WDT ||
+                        rr == ESP_RST_BROWNOUT;
         c6_try_set(false);
-        ESP_LOGE(TAG, "C6 auto-patch did not finish last boot; skipping this boot");
-        vTaskDelete(NULL);
-        return;
+        if (abnormal) {
+            ESP_LOGE(TAG, "C6 auto-patch crashed the host last boot; skipping this boot");
+            vTaskDelete(NULL);
+            return;
+        }
+        ESP_LOGW(TAG, "previous C6 auto-patch was interrupted; retrying");
     }
 
     const esp_partition_t *part = esp_partition_find_first(

@@ -37,8 +37,11 @@ the esp_hosted RPC OTA path over SDIO (`esp_hosted_slave_ota_buf`), so
 no HTTP server, WiFi link or USB cable is involved. Before sending, the
 host checks the image header (ESP32-C6 chip id) and the app SHA-256
 appended to the image; a partially flashed `c6fw` partition is skipped
-instead of being written to the C6. A one-boot NVS backoff flag prevents
-a reset during the update from turning into a patch/reboot loop.
+instead of being written to the C6. An NVS flag tracks an update that was
+cut short: after a power loss or clean reboot the host retries on the next
+boot (the C6 still runs its old image and keeps its active slot intact),
+while a panic/WDT/brownout during the update makes it skip one boot so it
+cannot loop.
 
 ## OTA from the Tab5 (no USB-TTL)
 
