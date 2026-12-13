@@ -1,62 +1,11 @@
-# ESP32 NAT Router
+# ESP32 NAT Router — M5Stack Tab5 port
 
-> **M5Stack Tab5 fork.** This branch adds a complete port to the M5Stack Tab5
-> (ESP32-P4 + ESP32-C6): on-device touch UI, battery gauge, C6 firmware
-> patching and a `c6fw` partition. See [Changes from upstream](#changes-from-upstream-m5stack-tab5-port)
-> below. The original ESP32/C3/C5/C6/S3 targets are unchanged.
-
-This is a firmware to use the ESP32 as WiFi NAT router. It routes between the network of the AP interface and the STA or ETH interface as uplink network. It can also work as a VPN router using WireGuard as uplink.
-
-## Video
-
-A video introduction to the project is on YouTube:
-
-[![ESP32 NAT Router video](https://img.youtube.com/vi/LYB6vbwZsc0/hqdefault.jpg)](https://youtu.be/LYB6vbwZsc0)
-
-[Watch on YouTube](https://youtu.be/LYB6vbwZsc0)
-
-## Other WiFi Router/Repeater Projects
-Starting from this code base I started several spin-off projects with slightly differrent scope. These are all (ab)using the ESP as a minimal network device. 
-
-- **Layer 2 WiFi Repeater**: Finally we have it - the **WiFi Repeater**, a layer 2 network bridge between STA and AP (no NAT, no DHCP, just plain frame forwarding in one broadcast domain, i.e. one IP network segment). You currently find it's sources in the [esp32_wifi_repeater](https://github.com/martin-ger/esp32_nat_router/tree/esp32_wifi_repeater) branch of this repo, that is still under development, but it works generally with good performance and makes it a >2$ WiFi extender.
-- **WiFi Access Point**: If you have a **W32-ET01 board** and you are looking for a plain ESP32 **Ethernet AP**, or correctly for an **Ethernet to WiFi Layer 2 Bridge**, check out [esp32_eth_wifi_bridge](https://github.com/martin-ger/esp32_eth_wifi_bridge). 
-- **Ethernet Router**: If you are looking for an ESP32 NAT router with reverse direction, i.e. **WiFi STA as uplink** (Internet) and **Ethernet as downlink** (LAN), check out [esp32_ethernet_router](https://github.com/martin-ger/esp32_ethernet_router). Here I also experiment with support for the common WIZnet W5500 SPI Ethernet NIC.
-- **PPPoE Router**: If you ever consider using the ESP32 as an open-source ISP router, have a look at the [esp32_PPPoE_router](https://github.com/martin-ger/esp32_PPPoE_router). It adds PPPoE as additional Ethernet uplink option. So it could be used directly on an ISP modem.
-- **VPN Gateway**: If you need more than a WireGuard uplink, check out the [esp32_vpn_gateway](https://github.com/martin-ger/esp32_vpn_gateway). It adds a **WireGuard server** for up to 8 clients (keys, configs and QR codes generated on the device), so phones and laptops can dial *in* and reach the AP network, and a **LAN gateway** that lets machines on your VPN reach hosts on the uplink network. It runs on the dual-core ESP32 and ESP32-S3 (incl. WT32-ETH01 and ESP32-POE-ISO) and is meant for remote access to IoT networks with low traffic demands.
-- **ESP8266 NAT Router/Repeater**: The *grandfather* of all these projects, a feature monster once build on the NONOS-SDK for the [ESP8266](https://github.com/martin-ger/esp_wifi_repeater).
-
-## Use cases for the NAT Router:
-- Simple range extender for an existing WiFi network
-- An additional WiFi network with different SSID/password and restricted access for guests or IoT devices
-- VPN-Router using WireGuard
-- Converter from a corporate (WPA2-Enterprise) network to a regular (WPA-PSK) network for simple devices
-- Classic WiFi router with Ethernet uplink
-- MCP-server to control your network using agentic AI
-- Presence detection and network monitoring in a Home Assistant IoT network
-- Debugging and monitoring of WiFi devices
-
-## Key Features
-
-- **NAT Routing**: Full WiFi NAT router with IP forwarding (15+ Mbps throughput)
-- **WireGuard VPN**: Optional VPN tunnel for upstream traffic with automatic MSS clamping and Path MTU
-- **DHCP Reservations**: Assign fixed IPs to specific MAC addresses
-- **Port Forwarding**: Map external ports to internal devices
-- **Firewall**: Define ACL to restrict or monitor traffic
-- **PCAP Capture**: Live packet capture can be streamed to Wireshark or other network tools
-- **WPA2-Enterprise Support**: Connect to corporate networks (PEAP, TTLS, TLS) and convert them to WPA2-PSK
-- **5 GHz WiFi**: Dual-band support on ESP32-C5 with configurable band preference (auto/2.4 GHz/5 GHz)
-- **Ethernet Support**: Use a W32-ET01 board with LAN8720 PHY to get Ethernet uplink
-- **Web Interface**: Web UI with password protection for easy configuration
-- **Serial Console**: Full CLI for advanced configuration
-- **SSH Console**: Network-accessible CLI via SSH (encrypted connection, per-interface binding)
-- **LED Status Indicator**: Visual feedback via plain GPIO LED or addressable LED strip (WS2812/SK6812) with color-coded status
-- **OLED Display**: Status display on 72x40 I2C SSD1306 OLEDs (as found on some ESP32-C3 mini boards)
-- **MQTT Home Assistant**: Publish telemetry and per-client stats to MQTT with HA auto-discovery
-- **MCP Bridge (AI-Ready)**: BETA - Control the router from AI assistants (Claude, etc.) via the Model Context Protocol
-- **mDNS**: The router is reachable as `esp32-nat-router.local` via mDNS/Bonjour — no need to look up the IP address.
-- **OTA Updates**: Flash new firmware directly from the Web UI
-
-The maximum number of simultaniously connected WiFi clients is 8 (5 on the ESP32c3) due to RAM limitations (uses about 5KB per client). Each of the features: Web Interface, PCAP Capture, Wireguard VPN, SSH Console, WPA Enterprise and MQTT Home Assistant require several KB of additional RAM. So using all of them at once will probably burst the ESP32's ressources. Unused/disabled features are optimized for minimal to no RAM usage. Have a look at remaining heap size if in doubt.
+> **This repository targets the M5Stack Tab5 (ESP32-P4 + ESP32-C6) only.**
+> It is a fork of [martin-ger/esp32_nat_router](https://github.com/martin-ger/esp32_nat_router)
+> with an on-device touch UI, a battery gauge, C6 firmware patching and a
+> `c6fw` partition. If you need the original ESP32, ESP32-C3, ESP32-C5,
+> ESP32-C6 or ESP32-S3 builds, use the upstream repository — those targets
+> are unchanged here.
 
 ## Changes from upstream (M5Stack Tab5 port)
 
@@ -161,6 +110,59 @@ bootloader, partition table, app and C6 image in one pass. `MONITOR=1
 
 A web OTA updates the P4 app only; the `c6fw` partition is created by the USB
 flash above and is intentionally not rewritten by web updates.
+
+This is a firmware to use the ESP32 as WiFi NAT router. It routes between the network of the AP interface and the STA or ETH interface as uplink network. It can also work as a VPN router using WireGuard as uplink.
+
+## Video
+
+A video introduction to the project is on YouTube:
+
+[![ESP32 NAT Router video](https://img.youtube.com/vi/LYB6vbwZsc0/hqdefault.jpg)](https://youtu.be/LYB6vbwZsc0)
+
+[Watch on YouTube](https://youtu.be/LYB6vbwZsc0)
+
+## Other WiFi Router/Repeater Projects
+Starting from this code base I started several spin-off projects with slightly differrent scope. These are all (ab)using the ESP as a minimal network device. 
+
+- **Layer 2 WiFi Repeater**: Finally we have it - the **WiFi Repeater**, a layer 2 network bridge between STA and AP (no NAT, no DHCP, just plain frame forwarding in one broadcast domain, i.e. one IP network segment). You currently find it's sources in the [esp32_wifi_repeater](https://github.com/martin-ger/esp32_nat_router/tree/esp32_wifi_repeater) branch of this repo, that is still under development, but it works generally with good performance and makes it a >2$ WiFi extender.
+- **WiFi Access Point**: If you have a **W32-ET01 board** and you are looking for a plain ESP32 **Ethernet AP**, or correctly for an **Ethernet to WiFi Layer 2 Bridge**, check out [esp32_eth_wifi_bridge](https://github.com/martin-ger/esp32_eth_wifi_bridge). 
+- **Ethernet Router**: If you are looking for an ESP32 NAT router with reverse direction, i.e. **WiFi STA as uplink** (Internet) and **Ethernet as downlink** (LAN), check out [esp32_ethernet_router](https://github.com/martin-ger/esp32_ethernet_router). Here I also experiment with support for the common WIZnet W5500 SPI Ethernet NIC.
+- **PPPoE Router**: If you ever consider using the ESP32 as an open-source ISP router, have a look at the [esp32_PPPoE_router](https://github.com/martin-ger/esp32_PPPoE_router). It adds PPPoE as additional Ethernet uplink option. So it could be used directly on an ISP modem.
+- **VPN Gateway**: If you need more than a WireGuard uplink, check out the [esp32_vpn_gateway](https://github.com/martin-ger/esp32_vpn_gateway). It adds a **WireGuard server** for up to 8 clients (keys, configs and QR codes generated on the device), so phones and laptops can dial *in* and reach the AP network, and a **LAN gateway** that lets machines on your VPN reach hosts on the uplink network. It runs on the dual-core ESP32 and ESP32-S3 (incl. WT32-ETH01 and ESP32-POE-ISO) and is meant for remote access to IoT networks with low traffic demands.
+- **ESP8266 NAT Router/Repeater**: The *grandfather* of all these projects, a feature monster once build on the NONOS-SDK for the [ESP8266](https://github.com/martin-ger/esp_wifi_repeater).
+
+## Use cases for the NAT Router:
+- Simple range extender for an existing WiFi network
+- An additional WiFi network with different SSID/password and restricted access for guests or IoT devices
+- VPN-Router using WireGuard
+- Converter from a corporate (WPA2-Enterprise) network to a regular (WPA-PSK) network for simple devices
+- Classic WiFi router with Ethernet uplink
+- MCP-server to control your network using agentic AI
+- Presence detection and network monitoring in a Home Assistant IoT network
+- Debugging and monitoring of WiFi devices
+
+## Key Features
+
+- **NAT Routing**: Full WiFi NAT router with IP forwarding (15+ Mbps throughput)
+- **WireGuard VPN**: Optional VPN tunnel for upstream traffic with automatic MSS clamping and Path MTU
+- **DHCP Reservations**: Assign fixed IPs to specific MAC addresses
+- **Port Forwarding**: Map external ports to internal devices
+- **Firewall**: Define ACL to restrict or monitor traffic
+- **PCAP Capture**: Live packet capture can be streamed to Wireshark or other network tools
+- **WPA2-Enterprise Support**: Connect to corporate networks (PEAP, TTLS, TLS) and convert them to WPA2-PSK
+- **5 GHz WiFi**: Dual-band support on ESP32-C5 with configurable band preference (auto/2.4 GHz/5 GHz)
+- **Ethernet Support**: Use a W32-ET01 board with LAN8720 PHY to get Ethernet uplink
+- **Web Interface**: Web UI with password protection for easy configuration
+- **Serial Console**: Full CLI for advanced configuration
+- **SSH Console**: Network-accessible CLI via SSH (encrypted connection, per-interface binding)
+- **LED Status Indicator**: Visual feedback via plain GPIO LED or addressable LED strip (WS2812/SK6812) with color-coded status
+- **OLED Display**: Status display on 72x40 I2C SSD1306 OLEDs (as found on some ESP32-C3 mini boards)
+- **MQTT Home Assistant**: Publish telemetry and per-client stats to MQTT with HA auto-discovery
+- **MCP Bridge (AI-Ready)**: BETA - Control the router from AI assistants (Claude, etc.) via the Model Context Protocol
+- **mDNS**: The router is reachable as `esp32-nat-router.local` via mDNS/Bonjour — no need to look up the IP address.
+- **OTA Updates**: Flash new firmware directly from the Web UI
+
+The maximum number of simultaniously connected WiFi clients is 8 (5 on the ESP32c3) due to RAM limitations (uses about 5KB per client). Each of the features: Web Interface, PCAP Capture, Wireguard VPN, SSH Console, WPA Enterprise and MQTT Home Assistant require several KB of additional RAM. So using all of them at once will probably burst the ESP32's ressources. Unused/disabled features are optimized for minimal to no RAM usage. Have a look at remaining heap size if in doubt.
 
 ## First Boot
 
