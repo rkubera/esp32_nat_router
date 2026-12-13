@@ -5,6 +5,7 @@
 
 ***************************************************/
 #include "accel_gyro_bmi270.h"
+#include "bmi270_legacy.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -32,6 +33,8 @@ static void bmi270_delay_us(uint32_t period, void *intf_ptr);
 #define AUX   UINT8_C(0x02)
 static i2c_master_dev_handle_t i2c_dev_handle_bmi270;
 static struct bmi2_dev bmi270;
+static bool s_legacy_ok;   /* legacy firmware loaded (has tap feature) */
+static bool s_tap_ok;      /* single-tap detector configured and enabled */
 
 esp_err_t accel_gyro_bmi270_init(i2c_master_bus_handle_t bus_handle)
 {
@@ -59,45 +62,126 @@ esp_err_t accel_gyro_bmi270_init(i2c_master_bus_handle_t bus_handle)
     // rslt = bmi2_interface_init(&bmi270, BMI2_I2C_INTF);
     // bmi2_error_codes_print_result(rslt);
 
-    /* Initialize bmi270. */
-    rslt = bmi270_init(&bmi270);
+    /* Prefer the legacy firmware: it contains the tap detector feature
+     * engine, so the sensor can recognise a knock in its own microcode.
+     * Fall back to the standard firmware (motion wake) if that fails. */
+    rslt = bmi270_legacy_init(&bmi270);
+    if (rslt == BMI2_OK) {
+        s_legacy_ok = true;
+        ESP_LOGI(TAG, "BMI270 legacy firmware loaded (tap available)");
+    } else {
+        ESP_LOGW(TAG, "BMI270 legacy init failed (%d), using standard firmware", rslt);
+        rslt = bmi270_init(&bmi270);
+    }
     bmi2_error_codes_print_result(rslt);
+    if (rslt != BMI2_OK) {
+        return ESP_FAIL;
+    }
 
     return ESP_OK;
 }
 
-#define ACCEL UINT8_C(0x00)
-#define GYRO  UINT8_C(0x01)
-void accel_gyro_bmi270_enable_sensor(void)
+bool accel_gyro_bmi270_enable_sensor(void)
 {
     int8_t rslt;
 
-    /* List the sensors which are required to enable */
-    uint8_t sens_list[2] = {BMI2_ACCEL, BMI2_GYRO};
+    if (!s_legacy_ok) {
+        /* Standard firmware: keep the accelerometer + gyro for the motion
+         * based wake fallback. */
+        uint8_t sens_list[2] = {BMI2_ACCEL, BMI2_GYRO};
+        struct bmi2_sens_config config[2] = {0};
+        config[ACCEL].type = BMI2_ACCEL;
+        config[GYRO].type  = BMI2_GYRO;
 
-    /* Structure to define the type of the sensor and its configurations */
-    struct bmi2_sens_config config[2];
-    config[ACCEL].type = BMI2_ACCEL;
-    config[GYRO].type  = BMI2_GYRO;
-
-    /* Get default configurations for the type of feature selected. */
-    rslt = bmi2_get_sensor_config(config, 2, &bmi270);
-    bmi2_error_codes_print_result(rslt);
-
-    if (rslt == BMI2_OK) {
-        ESP_LOGI(TAG, "Set sensors odr and range");
-        config[ACCEL].cfg.acc.odr = BMI2_ACC_ODR_200HZ;  // 加速度数据输出速率 200Hz
-        config[ACCEL].cfg.acc.range = BMI2_ACC_RANGE_4G;  // 加速度量程 +- 4g --> 2^16/(8*9.8) --> (1/835.92)LSB m/s^2
-        config[GYRO].cfg.gyr.odr    = BMI2_GYR_ODR_200HZ;  // 角速度速度数据输出速率 200Hz
-        config[GYRO].cfg.gyr.range = BMI2_GYR_RANGE_1000;  // 角速度量程 +- 1000dps --> 2^16/2000 --> (1/32.768)LSB °/S
-        rslt                       = bmi270_set_sensor_config(config, 2, &bmi270);
-        bmi2_error_codes_print_result(rslt);
+        rslt = bmi2_get_sensor_config(config, 2, &bmi270);
         if (rslt == BMI2_OK) {
-            ESP_LOGI(TAG, "Enable the selected sensors");
+            config[ACCEL].cfg.acc.odr = BMI2_ACC_ODR_200HZ;
+            config[ACCEL].cfg.acc.range = BMI2_ACC_RANGE_4G;
+            config[GYRO].cfg.gyr.odr = BMI2_GYR_ODR_200HZ;
+            config[GYRO].cfg.gyr.range = BMI2_GYR_RANGE_1000;
+            rslt = bmi270_set_sensor_config(config, 2, &bmi270);
+        }
+        if (rslt == BMI2_OK) {
             rslt = bmi270_sensor_enable(sens_list, 2, &bmi270);
-            bmi2_error_codes_print_result(rslt);
+        }
+        bmi2_error_codes_print_result(rslt);
+        return false;
+    }
+
+    /* Accelerometer at 200 Hz, high-performance filter: the tap detector
+     * requires at least 200 Hz. The gyroscope is not needed. */
+    struct bmi2_sens_config acc = {0};
+    acc.type = BMI2_ACCEL;
+    rslt = bmi270_legacy_get_sensor_config(&acc, 1, &bmi270);
+    if (rslt == BMI2_OK) {
+        acc.cfg.acc.odr = BMI2_ACC_ODR_200HZ;
+        acc.cfg.acc.range = BMI2_ACC_RANGE_4G;
+        acc.cfg.acc.filter_perf = BMI2_ENABLE;
+        rslt = bmi270_legacy_set_sensor_config(&acc, 1, &bmi270);
+    }
+    if (rslt != BMI2_OK) {
+        ESP_LOGE(TAG, "tap: accelerometer config failed (%d)", rslt);
+        return false;
+    }
+
+    /* Read the tap defaults (sensitivity, gesture timing), keep them, and
+     * only make sure filtered 200 Hz data is used. */
+    struct bmi2_sens_config tap = {0};
+    tap.type = BMI2_TAP;
+    rslt = bmi270_legacy_get_sensor_config(&tap, 1, &bmi270);
+    if (rslt == BMI2_OK) {
+        tap.cfg.tap_conf.data_reg_en = BMI2_ENABLE;
+        tap.cfg.tap_conf.wait_for_timeout = BMI2_DISABLE;
+        rslt = bmi270_legacy_set_sensor_config(&tap, 1, &bmi270);
+        if (rslt == BMI2_OK) {
+            ESP_LOGI(TAG, "tap: sens_thres=%u max_gest=%u quiet=%u axis=%u",
+                     (unsigned)tap.cfg.tap_conf.tap_sens_thres,
+                     (unsigned)tap.cfg.tap_conf.max_gest_dur,
+                     (unsigned)tap.cfg.tap_conf.quite_time_after_gest,
+                     (unsigned)tap.cfg.tap_conf.axis_sel);
         }
     }
+    if (rslt != BMI2_OK) {
+        ESP_LOGE(TAG, "tap: configuration failed (%d)", rslt);
+        return false;
+    }
+
+    struct bmi2_sens_int_config int_cfg = {
+        .type = BMI2_TAP,
+        .hw_int_pin = BMI2_INT1,
+    };
+    rslt = bmi270_legacy_map_feat_int(&int_cfg, 1, &bmi270);
+    if (rslt != BMI2_OK) {
+        ESP_LOGW(TAG, "tap: interrupt mapping failed (%d)", rslt);
+    }
+
+    uint8_t sens_list[2] = {BMI2_ACCEL, BMI2_SINGLE_TAP};
+    rslt = bmi270_legacy_sensor_enable(sens_list, 2, &bmi270);
+    bmi2_error_codes_print_result(rslt);
+    if (rslt != BMI2_OK) {
+        ESP_LOGE(TAG, "tap: sensor enable failed (%d)", rslt);
+        return false;
+    }
+
+    /* Drop any status latched during configuration. */
+    uint16_t st = 0;
+    bmi2_get_int_status(&st, &bmi270);
+
+    s_tap_ok = true;
+    ESP_LOGI(TAG, "BMI270 single-tap detector enabled");
+    return true;
+}
+
+bool accel_gyro_bmi270_tap_pending(void)
+{
+    if (!s_tap_ok) {
+        return false;
+    }
+    uint16_t st = 0;
+    if (bmi2_get_int_status(&st, &bmi270) != BMI2_OK) {
+        return false;
+    }
+    return (st & BMI270_LEGACY_INT_TAP_MASK) != 0;
 }
 
 void accel_gyro_bmi270_wrist_wear_irq(void)

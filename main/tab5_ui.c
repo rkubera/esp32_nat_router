@@ -585,17 +585,16 @@ static void screen_off(void)
     ESP_LOGI(TAG, "screen off (idle)");
 }
 
-static void screen_on(const char *why)
+static void screen_on(void)
 {
     s_screen_off = false;
     s_screen_dim = false;
     s_screen_idle_ms = 0;
     bsp_display_backlight_on();
-    /* Swallow the gesture that woke the screen: keep the panel disabled for
-     * a moment and drop any press still held when it is re-enabled. */
-    screen_touch_enable(false);
+    /* Swallow the touch that came with the knock: keep the panel disabled
+     * for a moment and drop any press still held when it is re-enabled. */
     s_touch_enable_at = xTaskGetTickCount() * portTICK_PERIOD_MS + 400;
-    ESP_LOGI(TAG, "screen on (%s)", why);
+    ESP_LOGI(TAG, "screen on (tap)");
 }
 
 static void screen_timer_cb(lv_timer_t *t)
@@ -638,68 +637,67 @@ static void screen_activity_cb(lv_event_t *e)
 }
 
 /* Accelerometer polling lives in its own task: the BMI270 config calls use a
- * fair amount of stack and must not run on the LVGL task.
- *
- * Wake on a knock, not on motion: a deliberate tap produces a large change
- * in the acceleration magnitude within one 10 ms sample, while carrying the
- * device produces sustained rotation/acceleration. The impulse only counts
- * if the device has been resting (low gyro, low jerk) for half a second
- * beforehand, so picking it up or walking with it cannot wake the screen. */
-#define IMU_ACC_LSB_PER_G   8192.0f      /* +/-4 g range, 16-bit */
-#define IMU_GYR_LSB_PER_DPS 32.768f      /* +/-1000 dps range, 16-bit */
-#define WAKE_JERK_RAW       (0.60f * IMU_ACC_LSB_PER_G)
-#define WAKE_STILL_GYR_RAW  (15.0f * IMU_GYR_LSB_PER_DPS)
-#define WAKE_STILL_JERK_RAW (0.05f * IMU_ACC_LSB_PER_G)
-#define WAKE_STILL_SAMPLES  50           /* 50 * 10 ms = 500 ms */
+ * fair amount of stack and must not run on the LVGL task. */
+static bool s_imu_tap_mode;
 
 static void imu_wake_task(void *arg)
 {
     (void)arg;
-    bool have_prev = false;
-    float prev_mag = 0.0f;
-    int still = 0;
+    if (s_imu_tap_mode) {
+        /* The tap detector runs in the BMI270 feature engine; we only poll
+         * its interrupt status. Moving the device does not produce a tap. */
+        for (;;) {
+            if (!s_screen_off) {
+                vTaskDelay(pdMS_TO_TICKS(200));
+                continue;
+            }
+            if (accel_gyro_bmi270_tap_pending()) {
+                ESP_LOGI(TAG, "knock wake (sensor tap)");
+                screen_on();
+            }
+            vTaskDelay(pdMS_TO_TICKS(50));
+        }
+    }
+    bool tracking = false;
+    int samples = 0;
+    float baseline = 0.0f;
 
     for (;;) {
+        vTaskDelay(pdMS_TO_TICKS(40));
         if (!s_screen_off) {
-            have_prev = false;
-            still = 0;
-            vTaskDelay(pdMS_TO_TICKS(200));
+            tracking = false;
+            samples = 0;
             continue;
         }
-        vTaskDelay(pdMS_TO_TICKS(10));
+        if (!tracking) {
+            tracking = true;
+            samples = 0;
+            baseline = 0.0f;
+            continue;
+        }
 
         struct bmi2_sens_data d = {0};
         accel_gyro_bmi270_get_data(&d);
-        float ax = d.acc.x, ay = d.acc.y, az = d.acc.z;
-        float gx = d.gyr.x, gy = d.gyr.y, gz = d.gyr.z;
-        float mag = sqrtf(ax * ax + ay * ay + az * az);
+        float mag = sqrtf((float)d.acc.x * d.acc.x + (float)d.acc.y * d.acc.y +
+                          (float)d.acc.z * d.acc.z);
         if (mag <= 0.0f) {
             continue;
         }
-        if (!have_prev) {
-            prev_mag = mag;
-            have_prev = true;
-            still = 0;
-            continue;
-        }
-        float jerk = fabsf(mag - prev_mag);
-        prev_mag = mag;
-        float gmag = sqrtf(gx * gx + gy * gy + gz * gz);
-
-        if (still >= WAKE_STILL_SAMPLES && jerk > WAKE_JERK_RAW) {
-            ESP_LOGI(TAG, "knock wake: jerk %.0f", jerk);
-            have_prev = false;
-            still = 0;
-            screen_on("knock");
-            continue;
-        }
-
-        if (gmag < WAKE_STILL_GYR_RAW && jerk < WAKE_STILL_JERK_RAW) {
-            if (still < WAKE_STILL_SAMPLES) {
-                still++;
+        if (samples < 5) {
+            /* Average a few resting samples to learn the current 1 g level. */
+            baseline += mag;
+            samples++;
+            if (samples == 5) {
+                baseline /= 5.0f;
             }
-        } else {
-            still = 0;
+            continue;
+        }
+        /* Ambient noise stays within ~1%; a deliberate knock is well above
+         * 25%, while a light nudge or normal handling stays below it. */
+        if (fabsf(mag - baseline) > baseline * 0.25f) {
+            tracking = false;
+            samples = 0;
+            screen_on();
         }
     }
 }
@@ -2302,7 +2300,7 @@ void tab5_ui_init(void)
     tab5_beep_init();
     if (accel_gyro_bmi270_init(bsp_i2c_get_handle()) == ESP_OK) {
         accel_gyro_bmi270_clear_irq_int();
-        accel_gyro_bmi270_enable_sensor();
+        s_imu_tap_mode = accel_gyro_bmi270_enable_sensor();
     }
 
     s_disp = bsp_display_start();

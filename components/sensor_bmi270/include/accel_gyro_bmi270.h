@@ -8,7 +8,8 @@ extern "C" {
 #include "bmi270.h"
 
 esp_err_t accel_gyro_bmi270_init(i2c_master_bus_handle_t bus_handle);
-void accel_gyro_bmi270_enable_sensor(void);
+bool accel_gyro_bmi270_enable_sensor(void);
+bool accel_gyro_bmi270_tap_pending(void);
 void accel_gyro_bmi270_wrist_wear_irq(void);
 void accel_gyro_bmi270_wrist_wear_irq_without_int(void);
 void accel_gyro_bmi270_clear_irq_int(void);
