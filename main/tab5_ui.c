@@ -578,20 +578,24 @@ static void screen_off(void)
     s_screen_idle_ms = 0;
     s_touch_enable_at = 0;
     bsp_display_backlight_off();
+    /* The panel is disabled while asleep so it cannot draw power; only a
+     * knock (detected on the IMU) wakes the screen, and the timer below
+     * re-enables touch after that. */
     screen_touch_enable(false);
     ESP_LOGI(TAG, "screen off (idle)");
 }
 
-static void screen_on(void)
+static void screen_on(const char *why)
 {
     s_screen_off = false;
     s_screen_dim = false;
     s_screen_idle_ms = 0;
     bsp_display_backlight_on();
-    /* Swallow the touch that came with the knock: keep the panel disabled
-     * for a moment and drop any press still held when it is re-enabled. */
+    /* Swallow the gesture that woke the screen: keep the panel disabled for
+     * a moment and drop any press still held when it is re-enabled. */
+    screen_touch_enable(false);
     s_touch_enable_at = xTaskGetTickCount() * portTICK_PERIOD_MS + 400;
-    ESP_LOGI(TAG, "screen on (tap)");
+    ESP_LOGI(TAG, "screen on (%s)", why);
 }
 
 static void screen_timer_cb(lv_timer_t *t)
@@ -634,49 +638,68 @@ static void screen_activity_cb(lv_event_t *e)
 }
 
 /* Accelerometer polling lives in its own task: the BMI270 config calls use a
- * fair amount of stack and must not run on the LVGL task. */
+ * fair amount of stack and must not run on the LVGL task.
+ *
+ * Wake on a knock, not on motion: a deliberate tap produces a large change
+ * in the acceleration magnitude within one 10 ms sample, while carrying the
+ * device produces sustained rotation/acceleration. The impulse only counts
+ * if the device has been resting (low gyro, low jerk) for half a second
+ * beforehand, so picking it up or walking with it cannot wake the screen. */
+#define IMU_ACC_LSB_PER_G   8192.0f      /* +/-4 g range, 16-bit */
+#define IMU_GYR_LSB_PER_DPS 32.768f      /* +/-1000 dps range, 16-bit */
+#define WAKE_JERK_RAW       (0.60f * IMU_ACC_LSB_PER_G)
+#define WAKE_STILL_GYR_RAW  (15.0f * IMU_GYR_LSB_PER_DPS)
+#define WAKE_STILL_JERK_RAW (0.05f * IMU_ACC_LSB_PER_G)
+#define WAKE_STILL_SAMPLES  50           /* 50 * 10 ms = 500 ms */
+
 static void imu_wake_task(void *arg)
 {
     (void)arg;
-    bool tracking = false;
-    int samples = 0;
-    float baseline = 0.0f;
+    bool have_prev = false;
+    float prev_mag = 0.0f;
+    int still = 0;
 
     for (;;) {
-        vTaskDelay(pdMS_TO_TICKS(40));
         if (!s_screen_off) {
-            tracking = false;
-            samples = 0;
+            have_prev = false;
+            still = 0;
+            vTaskDelay(pdMS_TO_TICKS(200));
             continue;
         }
-        if (!tracking) {
-            tracking = true;
-            samples = 0;
-            baseline = 0.0f;
-            continue;
-        }
+        vTaskDelay(pdMS_TO_TICKS(10));
 
         struct bmi2_sens_data d = {0};
         accel_gyro_bmi270_get_data(&d);
-        float mag = sqrtf((float)d.acc.x * d.acc.x + (float)d.acc.y * d.acc.y +
-                          (float)d.acc.z * d.acc.z);
+        float ax = d.acc.x, ay = d.acc.y, az = d.acc.z;
+        float gx = d.gyr.x, gy = d.gyr.y, gz = d.gyr.z;
+        float mag = sqrtf(ax * ax + ay * ay + az * az);
         if (mag <= 0.0f) {
             continue;
         }
-        if (samples < 5) {
-            /* Average a few resting samples to learn the current 1 g level. */
-            baseline += mag;
-            samples++;
-            if (samples == 5) {
-                baseline /= 5.0f;
-            }
+        if (!have_prev) {
+            prev_mag = mag;
+            have_prev = true;
+            still = 0;
             continue;
         }
-        /* Ambient noise stays within ~1%; a light tap is well above 12%. */
-        if (fabsf(mag - baseline) > baseline * 0.12f) {
-            tracking = false;
-            samples = 0;
-            screen_on();
+        float jerk = fabsf(mag - prev_mag);
+        prev_mag = mag;
+        float gmag = sqrtf(gx * gx + gy * gy + gz * gz);
+
+        if (still >= WAKE_STILL_SAMPLES && jerk > WAKE_JERK_RAW) {
+            ESP_LOGI(TAG, "knock wake: jerk %.0f", jerk);
+            have_prev = false;
+            still = 0;
+            screen_on("knock");
+            continue;
+        }
+
+        if (gmag < WAKE_STILL_GYR_RAW && jerk < WAKE_STILL_JERK_RAW) {
+            if (still < WAKE_STILL_SAMPLES) {
+                still++;
+            }
+        } else {
+            still = 0;
         }
     }
 }
