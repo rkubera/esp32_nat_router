@@ -1208,6 +1208,28 @@ static void clear_index_ptrs(void)
     v_sta_ip = v_vpn = v_bytes = v_uptime = NULL;
 }
 
+static volatile int s_rssi_cache;
+static volatile bool s_rssi_cache_ok;
+static volatile bool s_rssi_cache_ap;
+
+/* Keep the uplink RSSI query off the LVGL task: esp_wifi_sta_get_ap_info()
+ * is a blocking RPC and can take seconds when the C6 is busy. */
+static void wifi_rssi_task(void *arg)
+{
+    (void)arg;
+    for (;;) {
+        wifi_ap_record_t ap;
+        if (esp_wifi_sta_get_ap_info(&ap) == ESP_OK) {
+            s_rssi_cache = ap.rssi;
+            s_rssi_cache_ok = true;
+            s_rssi_cache_ap = true;
+        } else {
+            s_rssi_cache_ok = false;
+        }
+        vTaskDelay(pdMS_TO_TICKS(5000));
+    }
+}
+
 static void index_refresh_cb(lv_timer_t *t)
 {
     (void)t;
@@ -1234,11 +1256,10 @@ static void index_refresh_cb(lv_timer_t *t)
     int rssi = 0;
     bool rssi_ok = false;
     if (ap_connect) {
-        wifi_ap_record_t ap;
-        if (esp_wifi_sta_get_ap_info(&ap) == ESP_OK) {
-            rssi = ap.rssi;
+        if (s_rssi_cache_ok) {
+            rssi = s_rssi_cache;
             rssi_ok = true;
-            snprintf(buf, sizeof(buf), "Connected  %d dBm", ap.rssi);
+            snprintf(buf, sizeof(buf), "Connected  %d dBm", rssi);
         } else {
             snprintf(buf, sizeof(buf), "Connected");
         }
@@ -2272,6 +2293,7 @@ void tab5_ui_start(void)
     }
     lv_timer_create(screen_timer_cb, 100, NULL);
     xTaskCreate(imu_wake_task, "imu_wake", 8192, NULL, 3, NULL);
+    xTaskCreate(wifi_rssi_task, "wifi_rssi", 8192, NULL, 3, NULL);
 
     s_content = lv_obj_create(scr);
     lv_obj_set_size(s_content, 720, 1140);

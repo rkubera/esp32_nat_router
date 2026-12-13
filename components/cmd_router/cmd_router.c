@@ -90,6 +90,35 @@ static void register_pcap(void);
 static void register_set_led_gpio(void);
 static void register_set_led_lowactive(void);
 static void register_set_led_strip(void);
+#if CONFIG_IDF_TARGET_ESP32P4
+#include "esp_hosted_api.h"
+static int slave_ota_cmd(int argc, char **argv)
+{
+    if (argc < 2) {
+        printf("Usage: slave_ota <http-url>\n");
+        printf("  e.g. slave_ota http://192.168.15.10:8099/network_adapter.bin\n");
+        return 0;
+    }
+    printf("Starting C6 slave OTA from %s ...\n", argv[1]);
+    fflush(stdout);
+    esp_err_t err = esp_hosted_slave_ota(argv[1]);
+    printf("slave OTA finished: %s\n", esp_err_to_name(err));
+    return 0;
+}
+static void register_slave_ota(void)
+{
+    const esp_console_cmd_t cmd = {
+        .command = "slave_ota",
+        .help = "Update the ESP32-C6 slave firmware from an HTTP URL",
+        .hint = NULL,
+        .func = &slave_ota_cmd,
+    };
+    ESP_ERROR_CHECK(esp_console_cmd_register(&cmd));
+}
+#else
+static void register_slave_ota(void) {}
+#endif
+
 static void register_set_ttl(void);
 static void register_set_watchdog(void);
 static void register_client_stats_cmd(void);
@@ -114,6 +143,7 @@ static void register_scan(void);
 static void register_set_sta_band(void);
 #endif
 static void register_set_vpn(void);
+static void register_slave_ota(void);
 static void register_set_tz(void);
 
 /* ACL helper functions (forward declarations) */
@@ -468,6 +498,7 @@ void register_router(void)
     register_syslog_cmd();
     register_set_tz();
     register_set_vpn();
+    register_slave_ota();
 #if defined(CONFIG_IDF_TARGET_ESP32C3) || defined(CONFIG_IDF_TARGET_ESP32S3)
     register_set_oled();
     register_set_oled_gpio();
