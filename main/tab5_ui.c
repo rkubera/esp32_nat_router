@@ -1895,31 +1895,74 @@ static void build_vpn(void)
 
 
 /* ---------- VPN manual configuration ---------- */
-static lv_obj_t *s_vm_priv, *s_vm_addr, *s_vm_dns, *s_vm_mtu;
-static lv_obj_t *s_vm_pub, *s_vm_psk, *s_vm_endpoint, *s_vm_allowed, *s_vm_ka;
+static lv_obj_t *s_vm_priv, *s_vm_ip, *s_vm_mask, *s_vm_dns, *s_vm_mtu;
+static lv_obj_t *s_vm_pub, *s_vm_psk, *s_vm_endpoint, *s_vm_port, *s_vm_ka;
+static lv_obj_t *s_vm_en, *s_vm_ks, *s_vm_rall;
 static lv_obj_t *s_vm_err;
+
+/* Accept "24" or "255.255.255.0" and return the prefix length. */
+static int netmask_to_prefix(const char *mask)
+{
+    if (mask == NULL || mask[0] == '\0') {
+        return 32;
+    }
+    char *end = NULL;
+    long v = strtol(mask, &end, 10);
+    if (end != NULL && *end == '\0' && v >= 0 && v <= 32) {
+        return (int)v;
+    }
+    unsigned a = 0, b = 0, c = 0, d = 0;
+    if (sscanf(mask, "%u.%u.%u.%u", &a, &b, &c, &d) == 4) {
+        uint32_t m = ((uint32_t)a << 24) | ((uint32_t)b << 16) |
+                     ((uint32_t)c << 8) | (uint32_t)d;
+        int prefix = 0;
+        while (m & 0x80000000u) {
+            prefix++;
+            m <<= 1;
+        }
+        return prefix;
+    }
+    return 32;
+}
 
 static void vpn_manual_save_cb(lv_event_t *e)
 {
     (void)e;
 
-    char addr[80];
-    const char *a = lv_textarea_get_text(s_vm_addr);
-    if (strchr(a, '/') != NULL) {
-        strlcpy(addr, a, sizeof(addr));
+    const char *ip = lv_textarea_get_text(s_vm_ip);
+    if (ip[0] == '\0') {
+        lv_label_set_text(s_vm_err, "Tunnel IP is required");
+        return;
+    }
+    char addr[96];
+    if (strchr(ip, '/') != NULL) {
+        strlcpy(addr, ip, sizeof(addr));
     } else {
-        snprintf(addr, sizeof(addr), "%s/32", a);
+        snprintf(addr, sizeof(addr), "%s/%d", ip,
+                 netmask_to_prefix(lv_textarea_get_text(s_vm_mask)));
     }
 
-    char endpoint[96];
-    const char *ep = lv_textarea_get_text(s_vm_endpoint);
-    if (strchr(ep, ':') != NULL) {
-        strlcpy(endpoint, ep, sizeof(endpoint));
+    const char *host = lv_textarea_get_text(s_vm_endpoint);
+    if (host[0] == '\0') {
+        lv_label_set_text(s_vm_err, "Endpoint is required");
+        return;
+    }
+    const char *port_txt = lv_textarea_get_text(s_vm_port);
+    long port = port_txt[0] ? strtol(port_txt, NULL, 10) : (long)vpn_port;
+    if (port <= 0 || port > 65535) {
+        port = 51820;
+    }
+    char endpoint[128];
+    if (strchr(host, ':') != NULL) {
+        strlcpy(endpoint, host, sizeof(endpoint));
     } else {
-        snprintf(endpoint, sizeof(endpoint), "%s:%ld", ep, (long)vpn_port);
+        snprintf(endpoint, sizeof(endpoint), "%s:%ld", host, port);
     }
 
-    char cfg[1024];
+    bool rall = lv_obj_has_state(s_vm_rall, LV_STATE_CHECKED);
+    const char *allowed = rall ? "0.0.0.0/0" : "";
+
+    char cfg[1280];
     int n = snprintf(cfg, sizeof(cfg),
         "[Interface]\n"
         "PrivateKey = %s\n"
@@ -1940,7 +1983,7 @@ static void vpn_manual_save_cb(lv_event_t *e)
         lv_textarea_get_text(s_vm_pub),
         lv_textarea_get_text(s_vm_psk),
         endpoint,
-        lv_textarea_get_text(s_vm_allowed),
+        allowed,
         lv_textarea_get_text(s_vm_ka));
 
     if (n <= 0 || n >= (int)sizeof(cfg)) {
@@ -1953,7 +1996,18 @@ static void vpn_manual_save_cb(lv_event_t *e)
         lv_label_set_text(s_vm_err, "Missing or invalid required fields");
         return;
     }
-    set_config_param_int("vpn_enabled", 1);
+
+    /* Match the web form: the VPN can be saved disabled, and the kill
+     * switch / route-all options live outside the .conf. */
+    bool enabled = lv_obj_has_state(s_vm_en, LV_STATE_CHECKED);
+    bool ks = lv_obj_has_state(s_vm_ks, LV_STATE_CHECKED);
+    vpn_enabled = enabled ? 1 : 0;
+    set_config_param_int("vpn_enabled", vpn_enabled);
+    vpn_killswitch = ks ? 1 : 0;
+    set_config_param_int("vpn_ks", vpn_killswitch);
+    vpn_route_all = rall ? 1 : 0;
+    set_config_param_int("vpn_rall", vpn_route_all);
+
     tab5_vpn_apply_async();
 }
 
@@ -1961,38 +2015,45 @@ static void build_vpn_manual(void)
 {
     s_vm_err = NULL;
 
-    char addr[64], mtu[16], endpoint[80], allowed[64], ka[16];
-    const char *a = (vpn_address && vpn_address[0]) ? vpn_address : "";
-    if (strchr(a, '/') != NULL) strlcpy(addr, a, sizeof(addr));
-    else snprintf(addr, sizeof(addr), "%s/32", a);
-    snprintf(mtu, sizeof(mtu), "%ld", (long)vpn_mtu);
-    if (vpn_endpoint && vpn_endpoint[0]) {
-        if (strchr(vpn_endpoint, ':') != NULL) strlcpy(endpoint, vpn_endpoint, sizeof(endpoint));
-        else snprintf(endpoint, sizeof(endpoint), "%s:%ld", vpn_endpoint, (long)vpn_port);
-    } else {
-        endpoint[0] = '\0';
+    char ip[64] = "", mask[64], port[16], mtu[16], ka[16];
+    if (vpn_address && vpn_address[0]) {
+        strlcpy(ip, vpn_address, sizeof(ip));
+        char *slash = strchr(ip, '/');
+        if (slash != NULL) {
+            *slash = '\0';
+        }
     }
-    strlcpy(allowed, vpn_route_all ? "0.0.0.0/0" : "", sizeof(allowed));
+    strlcpy(mask, (vpn_netmask && vpn_netmask[0]) ? vpn_netmask : "255.255.255.255",
+            sizeof(mask));
+    snprintf(port, sizeof(port), "%ld", (long)vpn_port);
+    snprintf(mtu, sizeof(mtu), "%ld", (long)vpn_mtu);
     snprintf(ka, sizeof(ka), "%ld", (long)vpn_keepalive);
 
-    lv_obj_t *c1 = mk_card(s_content, 0, 490);
+    lv_obj_t *c1 = mk_card(s_content, 0, 560);
     mk_label(c1, "Interface", &lv_font_montserrat_32, lv_color_hex(0x00d9ff), 10, 8);
     s_vm_priv = mk_field(c1, "Private key", vpn_private_key, true, 50);
-    s_vm_addr = mk_field(c1, "Address (IP/prefix)", addr, false, 150);
-    s_vm_dns = mk_field(c1, "DNS (optional)", vpn_dns, false, 250);
-    s_vm_mtu = mk_field(c1, "MTU", mtu, false, 350);
+    s_vm_ip = mk_field(c1, "Tunnel IP", ip, false, 150);
+    s_vm_mask = mk_field(c1, "Netmask (255.255.255.0 or 24)", mask, false, 250);
+    s_vm_dns = mk_field(c1, "DNS (optional)", vpn_dns, false, 350);
+    s_vm_mtu = mk_field(c1, "MTU", mtu, false, 450);
 
-    lv_obj_t *c2 = mk_card(s_content, 510, 590);
+    lv_obj_t *c2 = mk_card(s_content, 580, 560);
     mk_label(c2, "Peer", &lv_font_montserrat_32, lv_color_hex(0x00d9ff), 10, 8);
     s_vm_pub = mk_field(c2, "Public key", vpn_public_key, false, 50);
     s_vm_psk = mk_field(c2, "Preshared key (optional)", vpn_preshared_key, true, 150);
-    s_vm_endpoint = mk_field(c2, "Endpoint (host:port)", endpoint, false, 250);
-    s_vm_allowed = mk_field(c2, "Allowed IPs", allowed, false, 350);
+    s_vm_endpoint = mk_field(c2, "Endpoint (host or IP)", vpn_endpoint, false, 250);
+    s_vm_port = mk_field(c2, "Port", port, false, 350);
     s_vm_ka = mk_field(c2, "Persistent keepalive", ka, false, 450);
+
+    lv_obj_t *c3 = mk_card(s_content, 1160, 340);
+    mk_label(c3, "Options", &lv_font_montserrat_32, lv_color_hex(0x00d9ff), 10, 8);
+    add_switch_row(c3, "Enabled", vpn_enabled != 0, &s_vm_en, 60);
+    add_switch_row(c3, "Kill switch", vpn_killswitch != 0, &s_vm_ks, 160);
+    add_switch_row(c3, "Route all traffic", vpn_route_all != 0, &s_vm_rall, 260);
 
     lv_obj_t *save = lv_button_create(s_content);
     lv_obj_set_size(save, 680, 90);
-    lv_obj_set_pos(save, 0, 1120);
+    lv_obj_set_pos(save, 0, 1520);
     lv_obj_set_style_bg_color(save, lv_color_hex(0x166534), 0);
     lv_obj_set_style_radius(save, 20, 0);
     lv_obj_add_event_cb(save, vpn_manual_save_cb, LV_EVENT_CLICKED, NULL);
@@ -2002,7 +2063,7 @@ static void build_vpn_manual(void)
     lv_obj_set_style_text_color(sl, lv_color_white(), 0);
     lv_obj_center(sl);
 
-    s_vm_err = mk_label(s_content, "", &lv_font_montserrat_20, lv_color_hex(0xff5252), 0, 1220);
+    s_vm_err = mk_label(s_content, "", &lv_font_montserrat_20, lv_color_hex(0xff5252), 0, 1630);
     lv_obj_set_width(s_vm_err, 680);
     lv_obj_set_style_text_align(s_vm_err, LV_TEXT_ALIGN_CENTER, 0);
 }
