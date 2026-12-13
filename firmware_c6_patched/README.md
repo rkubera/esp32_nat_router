@@ -9,12 +9,16 @@ beaconing; only a power cycle recovers it.
 
 - `network_adapter-1.4.1-patched.bin` — patched C6 application image
   (bounded queue/send waits, drop on timeout). Build size 1,123,376 B.
-  sha256 d3e6531b0674598554efd006f5dc36701874b66ba6c086bf19cd3dba74917558
+  sha256 aa051946222155a37c76ad8c6cda0579e29460d04a631d0a6d3345bada43c00d
 - `network_adapter-1.4.1-factory-app.bin` — factory 1.4.1 application
   image extracted from M5's merged 0x0 image at offset 0x10000, for
   rollback. sha256 cb169b09a890037af4250bd93c33c394037a55b801ba1cc0a4c1210e60c68902
 - `patch_slave_141.py` — applies the source changes to an esp_hosted
   1.4.1 tree (also fixes the IDF 5.5 field names so it builds).
+
+Slave WiFi config used for the patched build: `CONFIG_ESP_WIFI_TX_BA_WIN=32`,
+`CONFIG_ESP_WIFI_RX_BA_WIN=32`, `CONFIG_ESP_WIFI_STATIC_RX_BUFFER_NUM=16`
+(TX BA is compile-time in the slave; the host init config does not send it).
 
 The factory merged image (bootloader + partition table + app) is in
 `../firmware_c6_backup/` for wired recovery. The C6 partition layout is:
